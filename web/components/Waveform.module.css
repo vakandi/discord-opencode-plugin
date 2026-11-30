@@ -1,0 +1,24 @@
+.svg {
+  width: 100%;
+  height: clamp(68px, 11vw, 108px);
+  color: #4c565e;
+}
+
+.svg rect {
+  fill: currentColor;
+}
+
+.baseline {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.playhead {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  opacity: 0.75;
+}
+
+.tick {
+  fill: var(--accent);
+}

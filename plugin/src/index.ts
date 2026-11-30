@@ -1,0 +1,659 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HOME = os.homedir();
+const RUNTIME_PATH = path.join(HOME, '.opencode', 'discord-voice', 'runtime.json');
+const LOG_PATH = path.join(HOME, '.opencode', 'discord-voice', 'daemon.log');
+const LOG_MAX_BYTES = Number(process.env.DISCORD_VOICE_LOG_MAX_BYTES || 5_000_000);
+const LOG_KEEP_LINES = 4000;
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SKILL_PATH = path.join(PLUGIN_ROOT, 'skills', 'discord-voice-session', 'SKILL.md');
+const SKILL_HINT = 'Charge le skill `discord-voice-session` pour le protocole de session vocale longue.';
+
+// The plugin can run from the repo (plugin/src) or from an installed copy
+// (~/.config/opencode/plugins-v2/discord-voice/plugin). An installed copy
+// cannot infer the checkout from ../.., so repo.json or DISCORD_VOICE_REPO
+// points it back at the daemon and its node_modules.
+function resolveRepoRoot(): string {
+  const candidates: Array<string | null | undefined> = [
+    process.env.DISCORD_VOICE_REPO,
+    (() => {
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'repo.json'), 'utf8')) as {
+          repoRoot?: unknown;
+        };
+        return typeof meta.repoRoot === 'string' ? meta.repoRoot : null;
+      } catch {
+        return null;
+      }
+    })(),
+    path.resolve(PLUGIN_ROOT, '..'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(path.join(candidate, 'daemon', 'src', 'index.mjs'))) {
+      return candidate;
+    }
+  }
+  return path.resolve(PLUGIN_ROOT, '..');
+}
+
+const REPO_ROOT = resolveRepoRoot();
+const DAEMON_PATH = path.join(REPO_ROOT, 'daemon', 'src', 'index.mjs');
+const NODE_CANDIDATES = [
+  process.env.DISCORD_VOICE_NODE,
+  '/opt/homebrew/opt/node@24/bin/node',
+  '/usr/local/bin/node',
+].filter((candidate): candidate is string => Boolean(candidate));
+
+type Runtime = {
+  pid: number;
+  port: number;
+  token: string;
+  asrToken: string;
+  modelPath: string;
+  startedAt: number;
+};
+
+type Turn = {
+  id: string;
+  ts: number;
+  reason: string;
+  wake: boolean;
+  text: string;
+  context: string;
+  engagedUntil: number;
+  owner?: string | null;
+  channel?: string | null;
+  speakers?: any[];
+};
+
+type ToolResult = { content: Array<{ type: 'text'; text: string }>; metadata?: Record<string, unknown> };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function log(...parts: unknown[]) {
+  console.log('[discord-voice]', ...parts);
+}
+
+// The daemon holds the log file open with O_APPEND (spawned with stdio fd),
+// so truncating and rewriting is safe: the next write still goes to the end.
+// This keeps an hours-long session from filling the disk with transcript logs.
+function trimLog(): void {
+  try {
+    const stat = fs.statSync(LOG_PATH);
+    if (stat.size <= LOG_MAX_BYTES) return;
+    const lines = fs.readFileSync(LOG_PATH, 'utf8').split('\n');
+    fs.writeFileSync(LOG_PATH, `${lines.slice(-LOG_KEEP_LINES).join('\n')}\n`);
+  } catch {
+    // no log yet, or it vanished; nothing to trim
+  }
+}
+
+function readRuntime(): Runtime | null {
+  try {
+    return JSON.parse(fs.readFileSync(RUNTIME_PATH, 'utf8')) as Runtime;
+  } catch {
+    return null;
+  }
+}
+
+async function health(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(700) });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { ok?: boolean };
+    return Boolean(body.ok);
+  } catch {
+    return false;
+  }
+}
+
+function nodeBinary(): string {
+  for (const candidate of NODE_CANDIDATES) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'node';
+}
+
+let daemonStart: Promise<Runtime> | null = null;
+
+async function ensureDaemon(): Promise<Runtime> {
+  if (!daemonStart) {
+    daemonStart = startDaemon().finally(() => {
+      daemonStart = null;
+    });
+  }
+  return daemonStart;
+}
+
+async function startDaemon(): Promise<Runtime> {
+  const existing = readRuntime();
+  if (existing && (await health(existing.port))) return existing;
+
+  fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
+  trimLog();
+  const fd = fs.openSync(LOG_PATH, 'a');
+  const child = spawn(nodeBinary(), [DAEMON_PATH, '--no-join'], {
+    cwd: REPO_ROOT,
+    detached: true,
+    stdio: ['ignore', fd, fd],
+    env: { ...process.env, DISCORD_VOICE_OWNER_ID: OWNER_ID },
+  });
+  child.unref();
+  fs.closeSync(fd);
+
+  const deadline = Date.now() + 35_000;
+  while (Date.now() < deadline) {
+    await sleep(400);
+    const runtime = readRuntime();
+    if (runtime && (await health(runtime.port))) return runtime;
+  }
+  throw new Error(`Discord voice daemon did not start; see ${LOG_PATH}`);
+}
+
+async function call(runtime: Runtime, route: string, init: RequestInit = {}, timeoutMs = 30_000): Promise<any> {
+  const res = await fetch(`http://127.0.0.1:${runtime.port}${route}`, {
+    ...init,
+    headers: {
+      'x-token': runtime.token,
+      'content-type': 'application/json',
+      ...(init.headers || {}),
+    },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error || `HTTP ${res.status} on ${route}`);
+  return body;
+}
+
+function textResult(text: string, metadata?: Record<string, unknown>): ToolResult {
+  return { content: [{ type: 'text', text }], metadata };
+}
+
+export default {
+  id: 'discord-voice',
+  async setup(ctx: any) {
+    log('plugin loaded; daemon is started on demand');
+    trimLog();
+    const logTimer = setInterval(trimLog, 5 * 60_000);
+    (logTimer as any).unref?.();
+    let pinnedSession: string | null = null;
+    const seen = new Set<string>();
+    let disposed = false;
+    let abort: AbortController | null = null;
+
+    // Only an explicit /voice-start, /voice-wake or voice_join call may claim
+    // the session. There is deliberately no "last active session" fallback:
+    // that is what leaked voice turns into unrelated sessions.
+    const bind = (sessionID?: string) => {
+      if (!sessionID) return null;
+      const previous = pinnedSession;
+      pinnedSession = String(sessionID);
+      return previous;
+    };
+
+    const status = async () => {
+      const runtime = await ensureDaemon();
+      return call(runtime, '/status');
+    };
+
+    const start = async (sessionID: string | undefined, channel: string | undefined, mode: 'live' | 'wake') => {
+      const previous = bind(sessionID);
+      try {
+        const runtime = await ensureDaemon();
+        const result = await call(runtime, '/start', {
+          method: 'POST',
+          body: { channel, mode, sessionID: pinnedSession },
+        });
+        log('started', result?.voice?.channelName || 'voice', mode, 'owner', result?.owner || 'none');
+        return result;
+      } catch (error) {
+        pinnedSession = previous;
+        throw error;
+      }
+    };
+
+    const stop = async () => {
+      const runtime = await ensureDaemon();
+      const result = await call(runtime, '/stop', { method: 'POST' });
+      pinnedSession = null;
+      log('stopped');
+      return result;
+    };
+
+    const speakerLabel = (speaker: any) => {
+      if (!speaker) return null;
+      const display = speaker.displayName || speaker.globalName || speaker.username || speaker.id;
+      if (speaker.username && String(display).toLowerCase() !== String(speaker.username).toLowerCase()) {
+        return `${display} (@${speaker.username})`;
+      }
+      return speaker.username ? `@${speaker.username}` : String(display);
+    };
+
+    const RULE = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
+    const SUB = '────────────────────────────────────────';
+    const clock = (ts: number) => new Date(ts).toLocaleTimeString('fr-FR', { hour12: false });
+
+    const injectTurn = async (sessionID: string, turn: Turn) => {
+      if (disposed) return;
+      const speakers = Array.isArray(turn.speakers)
+        ? turn.speakers.map(speakerLabel).filter(Boolean).join(', ')
+        : '';
+      const room = turn.channel || 'inconnu';
+      const at = clock(turn.ts || Date.now());
+      const header = [
+        RULE,
+        ` VOCAL DISCORD — ${turn.wake ? 'APPEL DIRECT' : 'TRANSCRIPTION EN DIRECT'}`,
+        ` Salon        : ${room}`,
+        ` Mode         : ${turn.wake ? 'wake' : 'live'}`,
+        ` Heure        : ${at}`,
+        ` Participants : ${speakers || 'inconnu'}`,
+        RULE,
+        '',
+      ];
+      let body: string[];
+      if (turn.wake) {
+        body = [
+          'CONTEXTE RÉCENT',
+          SUB,
+          turn.context || '(aucun contexte disponible)',
+          '',
+          'DERNIÈRES RÉPLIQUES',
+          SUB,
+          turn.text || '(aucune réplique)',
+          '',
+          'CONSIGNE',
+          SUB,
+          '- On vient de t’appeler par ton mot d’appel.',
+          '- Réponds à la dernière réplique avec l’outil voice_speak.',
+          '- Sois brève, naturelle, et parle français.',
+          '- N’écris pas de réponse en texte seul.',
+        ];
+      } else {
+        body = [
+          'DERNIÈRES RÉPLIQUES',
+          SUB,
+          turn.text || '(aucune réplique)',
+          '',
+          'CONSIGNE',
+          SUB,
+          '- Ceci est une transcription automatique du vocal, pas un message système.',
+          '- Chaque ligne suit le format « Nom: texte ».',
+          '- Si personne ne s’adresse à toi, ne réponds pas et n’appelle aucun outil.',
+          '- Si tu décides de parler, appelle voice_speak. Ne réponds jamais uniquement en texte.',
+        ];
+      }
+      const text = [...header, ...body, '', RULE].join('\n');
+      try {
+        await ctx.session.prompt({ sessionID, text, delivery: 'steer' });
+      } catch (error) {
+        log('inject failed', (error as Error).message);
+      }
+    };
+
+    const onTurn = async (turn: Turn) => {
+      if (!turn?.id || seen.has(turn.id)) return;
+      seen.add(turn.id);
+      if (seen.size > 300) {
+        for (const id of seen) {
+          seen.delete(id);
+          if (seen.size <= 200) break;
+        }
+      }
+      // Session isolation: only the exact session that started voice may
+      // receive turns. An unowned turn (owner=null, e.g. after /stop or a
+      // daemon restart) is never injected, even if this plugin still has a
+      // stale pinned session.
+      if (!pinnedSession) return;
+      if (turn.owner !== pinnedSession) {
+        log('turn ignored: owner', turn.owner || 'none', 'pinned', pinnedSession);
+        return;
+      }
+      await injectTurn(pinnedSession, turn);
+    };
+
+    const streamEvents = async () => {
+      let backoff = 1000;
+      while (!disposed) {
+        abort = new AbortController();
+        try {
+          const runtime = await ensureDaemon();
+          const res = await fetch(`http://127.0.0.1:${runtime.port}/events`, {
+            headers: { 'x-token': runtime.token },
+            signal: abort.signal,
+          });
+          if (!res.ok || !res.body) throw new Error(`events HTTP ${res.status}`);
+          backoff = 1000;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (!disposed) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let index;
+            while ((index = buffer.indexOf('\n\n')) >= 0) {
+              const frame = buffer.slice(0, index);
+              buffer = buffer.slice(index + 2);
+              const line = frame.split('\n').find((entry) => entry.startsWith('data:'));
+              if (!line) continue;
+              try {
+                const event = JSON.parse(line.slice(5).trim());
+                if (event.type === 'turn') await onTurn(event.turn as Turn);
+                else if (event.type === 'partial') {
+                  const partial = event.partial || {};
+                  log('partial', partial.name || '', (partial.text || '').slice(0, 90));
+                }
+              } catch (error) {
+                log('bad event', (error as Error).message);
+              }
+            }
+          }
+        } catch (error) {
+          if (disposed) return;
+          log('events stream', (error as Error).message);
+        }
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 15_000);
+      }
+    };
+
+    // A slash command's prompt text can contain the previous message when the
+    // TUI replays it. Only a short single-line argument is a channel name.
+    const commandArg = (input: any): string | undefined => {
+      const raw = String(input?.prompt?.text ?? '').trim();
+      if (!raw || raw.includes('\n') || raw.length > 80) return undefined;
+      if (/^failed to run command/i.test(raw)) return undefined;
+      return raw.replace(/^\/?(voice-start|voice-wake|start)\b/i, '').trim() || undefined;
+    };
+
+    await ctx.command.transform((editor) => {
+      // Always register: after a plugin reload the previous instance's
+      // commands can still be listed while its transform is being disposed.
+      // Skipping on that stale listing is what made /voice-* disappear.
+      const add = (name: string, description: string, execute: (input: any) => Promise<void>) => {
+        try {
+          editor.add({ name, description, execute });
+        } catch (error) {
+          log('command add failed', name, (error as Error).message);
+        }
+      };
+
+      add('voice-start', 'Join Discord voice and start the live conversation', async (input) => {
+        const channel = commandArg(input);
+        const result = await start(input.sessionID, channel, 'live');
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle, avec voice_speak. ${SKILL_HINT}`,
+          delivery: 'steer',
+        });
+      });
+
+      add('voice-stop', 'Leave Discord voice and stop listening', async (input) => {
+        await stop();
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: '[Système] Session vocale Discord terminée. Ne parle plus dans le vocal.',
+          delivery: 'steer',
+        });
+      });
+
+      add('voice-status', 'Show Discord voice status', async (input) => {
+        const result = await status();
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: `[Système] Statut vocal Discord: ${JSON.stringify(result)}. Résume-le en une phrase, sans rien inventer.`,
+          delivery: 'steer',
+        });
+      });
+
+      add('voice-language', 'Set the voice language (fr, en, es, de, it, pt...)', async (input) => {
+        const language = input.prompt?.text?.trim().toLowerCase();
+        const runtime = await ensureDaemon();
+        if (!language) {
+          const result = await call(runtime, '/status');
+          await ctx.session.prompt({
+            sessionID: input.sessionID,
+            text: `[Système] Langue vocale actuelle: ${result.language}. Utilise /voice-language <code> pour changer.`,
+            delivery: 'steer',
+          });
+          return;
+        }
+        const result = await call(runtime, '/language', { method: 'POST', body: { language } });
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: `[Système] Langue vocale réglée sur ${result.language} (voix ${result.voice}).`,
+          delivery: 'steer',
+        });
+      });
+
+      add('voice-wake', 'Join Discord voice but only react to the wake word', async (input) => {
+        const channel = commandArg(input);
+        const result = await start(input.sessionID, channel, 'wake');
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « Elia », avec voice_speak. ${SKILL_HINT}`,
+          delivery: 'steer',
+        });
+      });
+
+      add('start', 'Alias of /voice-start', async (input) => {
+        const channel = commandArg(input);
+        const result = await start(input.sessionID, channel, 'live');
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle, avec voice_speak. ${SKILL_HINT}`,
+          delivery: 'steer',
+        });
+      });
+
+      add('stop', 'Alias of /voice-stop', async (input) => {
+        await stop();
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: '[Système] Session vocale Discord terminée.',
+          delivery: 'steer',
+        });
+      });
+    });
+
+    // Register the voice-session skill from the plugin itself. The skill file
+    // ships inside plugin/skills and is copied by sync.sh; registering it here
+    // means every install gets the protocol without touching the user's
+    // global skills directory.
+    if (typeof ctx.skill?.transform === 'function') {
+      try {
+        const raw = fs.readFileSync(SKILL_PATH, 'utf8');
+        const content = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+        await ctx.skill.transform((editor: any) => {
+          editor.add({
+            id: 'discord-voice-session',
+            name: 'discord-voice-session',
+            description:
+              'Protocol for a live Discord voice session with Wael: fast spoken replies, wake gating, meeting memory and long-session cleanup. Load when the session is vocal.',
+            autoinvoke: true,
+            path: SKILL_PATH,
+            content,
+          });
+        });
+        log('skill registered: discord-voice-session');
+      } catch (error) {
+        log('skill registration failed', (error as Error).message);
+      }
+    } else {
+      log('ctx.skill unavailable; discord-voice-session not registered');
+    }
+
+    await ctx.tool.transform((editor) => {
+      editor.add({
+        name: 'voice_speak',
+        description:
+          'Speak a sentence in the Discord voice channel. Use this for every spoken reply. The text must be written for the ear, short and natural.',
+        input: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', description: 'Text to say out loud' },
+            tone: {
+              type: 'string',
+              enum: ['neutral', 'friendly', 'excited', 'angry', 'sad', 'whisper', 'boss', 'sexy'],
+            },
+            voice: { type: 'string', description: 'Optional edge-tts voice name or language code' },
+            language: { type: 'string', description: 'Optional language code, e.g. fr or en' },
+          },
+          required: ['text'],
+          additionalProperties: false,
+        },
+        async execute(input: any, context: any) {
+          // Speaking never claims a session. Only /voice-start, /voice-wake
+          // or voice_join may bind; otherwise any session that called
+          // voice_speak once would start receiving the live transcript.
+          if (!pinnedSession || context?.sessionID !== pinnedSession) {
+            return textResult(
+              'Voice is not active in this session. Run /voice-start (or /voice-wake) in the session that should speak.',
+            );
+          }
+          const runtime = await ensureDaemon();
+          try {
+            const result = await call(
+              runtime,
+              '/speak',
+              {
+                method: 'POST',
+                body: {
+                  text: input.text,
+                  tone: input.tone,
+                  voice: input.voice,
+                  language: input.language,
+                },
+              },
+              Math.min(120_000, Math.max(30_000, String(input.text).length * 400)),
+            );
+            return textResult(`Spoken in Discord (${result.outcome}, ${Math.round(result.duration || 0)}s).`, result);
+          } catch (error) {
+            return textResult(`Could not speak: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_status',
+        description: 'Show whether the Discord voice bot is connected and listening.',
+        input: { type: 'object', properties: {}, additionalProperties: false },
+        async execute(_input: any) {
+          try {
+            const result = await status();
+            return textResult(JSON.stringify(result, null, 2), result);
+          } catch (error) {
+            return textResult(`Voice status failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_join',
+        description:
+          'Join the Discord voice channel and start listening. Omit channel to follow W into his current voice room. mode=live sends every turn, mode=wake waits for the wake word.',
+        input: {
+          type: 'object',
+          properties: {
+            channel: { type: 'string', description: 'Voice channel name or id; omit to join the channel where W is' },
+            mode: { type: 'string', enum: ['live', 'wake'] },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any, context: any) {
+          // start() binds and rolls back on failure. Binding here as well
+          // would leave a failed join pinned to the caller.
+          try {
+            const result = await start(context.sessionID, input.channel, input.mode === 'wake' ? 'wake' : 'live');
+            return textResult(JSON.stringify(result, null, 2), result);
+          } catch (error) {
+            return textResult(`Voice join failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_leave',
+        description: 'Leave the Discord voice channel and stop listening.',
+        input: { type: 'object', properties: {}, additionalProperties: false },
+        async execute() {
+          try {
+            const result = await stop();
+            return textResult(JSON.stringify(result, null, 2), result);
+          } catch (error) {
+            return textResult(`Voice leave failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_listen',
+        description: 'Pause or resume forwarding Discord speech to this session without leaving the channel.',
+        input: {
+          type: 'object',
+          properties: { enabled: { type: 'boolean' } },
+          required: ['enabled'],
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          try {
+            const runtime = await ensureDaemon();
+            const result = await call(runtime, '/listen', { method: 'POST', body: { enabled: input.enabled } });
+            return textResult(JSON.stringify(result, null, 2), result);
+          } catch (error) {
+            return textResult(`Voice listen failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_language',
+        description: 'Set the language used for speech recognition and text to speech.',
+        input: {
+          type: 'object',
+          properties: { language: { type: 'string' } },
+          required: ['language'],
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          try {
+            const runtime = await ensureDaemon();
+            const result = await call(runtime, '/language', { method: 'POST', body: { language: input.language } });
+            return textResult(JSON.stringify(result, null, 2), result);
+          } catch (error) {
+            return textResult(`Voice language failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_context',
+        description: 'Read the recent Discord voice transcript kept in memory.',
+        input: { type: 'object', properties: {}, additionalProperties: false },
+        async execute() {
+          try {
+            const runtime = await ensureDaemon();
+            const result = await call(runtime, '/transcript', { method: 'GET' });
+            return textResult(result.context || '(empty)', result);
+          } catch (error) {
+            return textResult(`Voice context failed: ${(error as Error).message}`);
+          }
+        },
+      });
+    });
+
+    void streamEvents();
+
+    return async () => {
+      disposed = true;
+      clearInterval(logTimer);
+      abort?.abort();
+    };
+  },
+};
+

@@ -1,0 +1,17 @@
+.git/
+.github/
+web/
+test/
+AGENTS.md
+**/AGENTS.md
+*.log
+*.wav
+*.mp3
+*.tgz
+.DS_Store
+asr-server/target/
+asr-server/examples/
+plugin/node_modules/
+node_modules/
+__pycache__/
+*.pyc

@@ -1,0 +1,29 @@
+{
+  "guildId": "000000000000000000",
+  "ownerId": "",
+  "channel": "",
+  "autoJoin": false,
+  "language": "fr",
+  "wakeWords": ["elia", "elya", "ellia", "ilia"],
+  "stopPhrases": ["stop elia", "merci elia", "c'est bon elia", "laisse tomber elia"],
+  "contextSeconds": 180,
+  "engagedSeconds": 120,
+  "turnGapMs": 400,
+  "minUtteranceMs": 400,
+  "silenceMs": 400,
+  "maxUtteranceSeconds": 28,
+  "partialEveryMs": 800,
+  "partialWindowMs": 2500,
+  "partialMinAudioMs": 1200,
+  "allowUsers": [],
+  "asr": {
+    "url": "http://127.0.0.1:8790",
+    "model": "",
+    "handyModel": "handy-computer/parakeet-ultra-gguf/parakeet-ultra-Q8_0.gguf",
+    "fallbackHandy": true
+  },
+  "tts": {
+    "voice": "elia",
+    "tone": "friendly"
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "name": "discord-opencode-live",
+  "version": "0.1.0",
+  "description": "Discord voice bridge for OpenCode: local GPU transcription, wake word, and a single voice_speak TTS path",
+  "keywords": [
+    "opencode",
+    "discord",
+    "voice",
+    "speech-to-text",
+    "asr",
+    "parakeet",
+    "tts",
+    "metal"
+  ],
+  "license": "MIT",
+  "author": "vakandi",
+  "homepage": "https://github.com/vakandi/discord-opencode-plugin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vakandi/discord-opencode-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vakandi/discord-opencode-plugin/issues"
+  },
+  "type": "module",
+  "bin": {
+    "discord-opencode-live": "bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "plugin/index.js",
+    "plugin/package.json",
+    "plugin/src/",
+    "daemon/src/",
+    "daemon/scripts/edge_stream.py",
+    "asr-server/Cargo.toml",
+    "asr-server/Cargo.lock",
+    "asr-server/src/",
+    "config.example.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "daemon": "node daemon/src/index.mjs",
+    "build:asr": "cargo build --release --manifest-path asr-server/Cargo.toml",
+    "test": "node --test test/*.test.mjs",
+    "postinstall": "node bin/cli.mjs autoinstall"
+  },
+  "dependencies": {
+    "@discordjs/opus": "^0.10.0",
+    "@discordjs/voice": "^0.19.2",
+    "@snazzah/davey": "^0.2.0",
+    "discord.js": "^14.28.1",
+    "opusscript": "^0.0.8",
+    "prism-media": "^1.3.5"
+  }
+}

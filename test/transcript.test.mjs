@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Transcript } from '../daemon/src/transcript.mjs';
+
+function makeTranscript(overrides = {}) {
+  return new Transcript({
+    wakeWords: ['elia'],
+    stopPhrases: ['stop elia'],
+    contextSeconds: 30,
+    engagedSeconds: 2,
+    turnGapMs: 30,
+    ...overrides,
+  });
+}
+
+function collect(transcript) {
+  const turns = [];
+  transcript.on('turn', (turn) => turns.push(turn));
+  return turns;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('live mode records chatter but only emits when addressed', async () => {
+  const transcript = makeTranscript();
+  const turns = collect(transcript);
+  transcript.setMode('live');
+  transcript.push({ userId: '1', name: 'Tester', text: 'On parle de la réunion.' });
+  transcript.push({ userId: '2', name: 'Julien', text: 'Demain à dix heures.' });
+  await sleep(80);
+  assert.equal(turns.length, 0);
+  assert.equal(transcript.status().buffered, 2);
+  transcript.push({ userId: '1', name: 'Tester', text: 'Elia, tu as suivi ?' });
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].wake, true);
+  assert.match(turns[0].context, /réunion/);
+  assert.match(turns[0].context, /Demain à dix heures/);
+});
+
+test('wake mode ignores chatter and emits a wake turn with context', async () => {
+  const transcript = makeTranscript();
+  const turns = collect(transcript);
+  transcript.setMode('wake');
+  transcript.push({ userId: '1', name: 'Tester', text: 'Tu as vu le match ?' });
+  await sleep(60);
+  assert.equal(turns.length, 0);
+  transcript.push({ userId: '1', name: 'Tester', text: 'Elia, tu m’entends ?' });
+  await sleep(10);
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].wake, true);
+  assert.match(turns[0].context, /match/);
+});
+
+test('off mode drops everything', async () => {
+  const transcript = makeTranscript();
+  const turns = collect(transcript);
+  transcript.setMode('off');
+  transcript.push({ userId: '1', name: 'Tester', text: 'Elia ?' });
+  await sleep(40);
+  assert.equal(turns.length, 0);
+});
+
+test('stop phrase closes the engagement window', async () => {
+  const transcript = makeTranscript();
+  const turns = collect(transcript);
+  transcript.setMode('wake');
+  transcript.push({ userId: '1', name: 'Tester', text: 'Elia, tu m’entends ?' });
+  assert.equal(turns.length, 1);
+  transcript.push({ userId: '1', name: 'Tester', text: 'Stop Elia, merci.' });
+  await sleep(10);
+  assert.equal(turns.length, 2);
+  assert.equal(transcript.status().engaged, false);
+});
+
+test('partial carries Discord identity without entering the final buffer', () => {
+  const transcript = makeTranscript();
+  const partials = [];
+  transcript.on('partial', (event) => partials.push(event));
+  transcript.setMode('live');
+  const speaker = {
+    id: '1',
+    displayName: 'Tester',
+    username: 'test_user',
+    globalName: 'Test User',
+  };
+  transcript.partial({
+    userId: '1',
+    name: 'Tester',
+    speaker,
+    channel: 'general',
+    text: 'Elia je',
+    audioMs: 1200,
+  });
+  assert.equal(partials.length, 1);
+  assert.equal(partials[0].speaker.username, 'test_user');
+  assert.equal(partials[0].channel, 'general');
+  assert.equal(transcript.status().partial.text, 'Elia je');
+  assert.equal(transcript.status().buffered, 0);
+});
+
+test('engagement resets after the wake turn', async () => {
+  const transcript = makeTranscript();
+  const turns = collect(transcript);
+  transcript.setMode('live');
+  transcript.push({ userId: '1', name: 'Tester', text: 'Elia, tu m’entends ?' });
+  assert.equal(turns.length, 1);
+  transcript.push({ userId: '1', name: 'Tester', text: 'Je continue à parler sans elle.' });
+  await sleep(80);
+  assert.equal(turns.length, 1);
+  transcript.push({ userId: '1', name: 'Tester', text: 'Elia, tu as suivi ?' });
+  assert.equal(turns.length, 2);
+  assert.match(turns[1].context, /sans elle/);
+});
+
+test('long sessions compact the buffer and keep important notes', async () => {
+  const transcript = makeTranscript({
+    bufferMaxEntries: 4,
+    bufferMaxChars: 1000,
+    contextMaxChars: 260,
+    notesMaxEntries: 10,
+  });
+  const turns = collect(transcript);
+  transcript.setMode('live');
+  transcript.push({ userId: '1', name: 'W', text: 'Le budget est de 5000 euros.' });
+  transcript.push({ userId: '1', name: 'W', text: 'On déploie demain à neuf heures.' });
+  transcript.push({ userId: '1', name: 'W', text: 'bla bla un' });
+  transcript.push({ userId: '1', name: 'W', text: 'bla bla deux' });
+  transcript.push({ userId: '1', name: 'W', text: 'bla bla trois' });
+  transcript.push({ userId: '1', name: 'W', text: 'Elia, tu as suivi ?' });
+  assert.equal(turns.length, 1);
+  assert.match(turns[0].context, /budget/i);
+  assert.match(turns[0].context, /déploie demain/i);
+  assert.ok(turns[0].context.length <= 280, `context too long: ${turns[0].context.length}`);
+});
+
+test('final turn keeps full speaker objects and the voice channel', async () => {
+  const transcript = makeTranscript();
+  const turns = collect(transcript);
+  transcript.setMode('live');
+  // A partial wake word opens the engagement window; the two finals that
+  // follow then aggregate into one turn with both speakers.
+  transcript.partial({ userId: '1', name: 'Tester', channel: 'general', text: 'Elia' });
+  transcript.push({
+    userId: '1',
+    name: 'Tester',
+    speaker: { id: '1', displayName: 'Tester', username: 'test_user', globalName: 'Test User' },
+    channel: 'general',
+    text: 'On parle du trailer.',
+  });
+  transcript.push({
+    userId: '2',
+    name: 'Julien',
+    speaker: { id: '2', displayName: 'Julien', username: 'julien.dev', globalName: null },
+    channel: 'general',
+    text: 'Demain matin.',
+  });
+  await sleep(80);
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].channel, 'general');
+  assert.equal(turns[0].speakers.length, 2);
+  assert.equal(turns[0].speakers[0].username, 'test_user');
+  assert.equal(turns[0].speakers[1].displayName, 'Julien');
+});

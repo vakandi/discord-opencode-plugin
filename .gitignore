@@ -1,0 +1,39 @@
+node_modules/
+target/
+asr-server/bin/
+*.log
+.DS_Store
+
+# secrets and machine-local state — never commit
+.env
+.env.*
+!.env.example
+config.json
+runtime.json
+repo.json
+*.pem
+*.key
+
+# audio artefacts
+*.wav
+*.mp3
+*.opus
+*.ogg
+
+# build output
+asr-server/target/
+plugin/node_modules/
+web/node_modules/
+web/.next/
+web/out/
+web/.turbo/
+web/.vercel/
+web/next-env.d.ts
+web/*.tsbuildinfo
+
+# python bytecode
+__pycache__/
+*.pyc
+
+# npm pack output
+*.tgz

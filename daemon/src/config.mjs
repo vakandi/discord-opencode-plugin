@@ -1,0 +1,187 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const HOME = os.homedir();
+export const CONFIG_PATH = path.join(HOME, '.config', 'opencode', 'discord-voice.json');
+export const RUNTIME_DIR = path.join(HOME, '.opencode', 'discord-voice');
+export const RUNTIME_PATH = path.join(RUNTIME_DIR, 'runtime.json');
+export const MCP_CONFIG_PATH = path.join(HOME, '.config', 'mcp', 'mcp_servers.json');
+export const DEFAULT_PORT = Number(process.env.DISCORD_VOICE_PORT || 8789);
+export const ASR_PORT = Number(process.env.DISCORD_VOICE_ASR_PORT || 8790);
+// Optional Discord user id the bot follows when `channel` is empty.
+// Set `ownerId` in the config file or DISCORD_VOICE_OWNER_ID in the environment.
+export const OWNER_ID = process.env.DISCORD_VOICE_OWNER_ID || '';
+
+export const LANGUAGE_VOICES = {
+  fr: 'fr-FR-DeniseNeural',
+  en: 'en-US-AriaNeural',
+  es: 'es-ES-ElviraNeural',
+  de: 'de-DE-KatjaNeural',
+  it: 'it-IT-ElsaNeural',
+  pt: 'pt-PT-FernandaNeural',
+  nl: 'nl-NL-ColetteNeural',
+  pl: 'pl-PL-ZofiaNeural',
+  cs: 'cs-CZ-VlastaNeural',
+  sk: 'sk-SK-ViktoriaNeural',
+  hu: 'hu-HU-NoemiNeural',
+  ro: 'ro-RO-AlinaNeural',
+  bg: 'bg-BG-KalinaNeural',
+  hr: 'hr-HR-GabrijelaNeural',
+  sl: 'sl-SI-PetraNeural',
+  sv: 'sv-SE-SofieNeural',
+  da: 'da-DK-ChristelNeural',
+  nb: 'nb-NO-PernilleNeural',
+  fi: 'fi-FI-NooraNeural',
+  et: 'et-EE-AnuNeural',
+  lv: 'lv-LV-EveritaNeural',
+  lt: 'lt-LT-OnaNeural',
+  el: 'el-GR-AthinaNeural',
+  tr: 'tr-TR-EmelNeural',
+  uk: 'uk-UA-PolinaNeural',
+  ru: 'ru-RU-SvetlanaNeural',
+};
+
+export const TONES = {
+  neutral: { rate: '+0%', pitch: '+0Hz' },
+  friendly: { rate: '+5%', pitch: '+2Hz' },
+  excited: { rate: '+12%', pitch: '+4Hz' },
+  angry: { rate: '+8%', pitch: '-4Hz' },
+  sad: { rate: '-8%', pitch: '-3Hz' },
+  whisper: { rate: '-10%', pitch: '-2Hz' },
+  boss: { rate: '-3%', pitch: '-6Hz' },
+  sexy: { rate: '-8%', pitch: '-1Hz' },
+};
+
+const DEFAULTS = {
+  guildId: process.env.DISCORD_VOICE_GUILD_ID || '',
+  ownerId: '',
+  channel: '',
+  autoJoin: false,
+  bargeIn: true,
+  language: 'fr',
+  wakeWords: ['elia', 'elya', 'ellia', 'ilia'],
+  stopPhrases: ['stop elia', 'merci elia', "c'est bon elia", 'laisse tomber elia'],
+  contextSeconds: 180,
+  contextMaxChars: 8000,
+  bufferMaxEntries: 600,
+  bufferMaxChars: 60000,
+  notesMaxEntries: 20,
+  engagedSeconds: 120,
+  turnGapMs: 400,
+  minUtteranceMs: 400,
+  silenceMs: 400,
+  maxUtteranceSeconds: 28,
+  partialEveryMs: 800,
+  partialWindowMs: 2500,
+  partialMinAudioMs: 1200,
+  allowUsers: [],
+  asr: {
+    url: `http://127.0.0.1:${ASR_PORT}`,
+    model: '',
+    handyModel: 'handy-computer/parakeet-ultra-gguf/parakeet-ultra-Q8_0.gguf',
+    fallbackHandy: true,
+  },
+  tts: { voice: 'elia', tone: 'friendly' },
+};
+
+function deepMerge(base, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch ?? base;
+  const out = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    out[key] = value && typeof value === 'object' && !Array.isArray(value) && base?.[key] && typeof base[key] === 'object'
+      ? deepMerge(base[key], value)
+      : value;
+  }
+  return out;
+}
+
+export function loadConfig() {
+  let user = {};
+  try {
+    user = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  } catch {
+    // first run: defaults only
+  }
+  return deepMerge(DEFAULTS, user);
+}
+
+export function saveConfig(patch) {
+  const next = deepMerge(loadConfig(), patch);
+  fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+  fs.writeFileSync(CONFIG_PATH, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  return next;
+}
+
+export function readDiscordToken() {
+  if (process.env.DISCORD_BOT_TOKEN) return process.env.DISCORD_BOT_TOKEN;
+  try {
+    const raw = JSON.parse(fs.readFileSync(MCP_CONFIG_PATH, 'utf8'));
+    const env = raw?.mcpServers?.['discord-server-mcp']?.env || raw?.servers?.['discord-server-mcp']?.env;
+    if (env?.DISCORD_BOT_TOKEN) return env.DISCORD_BOT_TOKEN;
+  } catch {
+    // fall through
+  }
+  throw new Error(`DISCORD_BOT_TOKEN not found (env or ${MCP_CONFIG_PATH})`);
+}
+
+export function ensureRuntimeDir() {
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(RUNTIME_DIR, 0o700);
+  } catch {
+    // best effort
+  }
+}
+
+export function readRuntime() {
+  try {
+    return JSON.parse(fs.readFileSync(RUNTIME_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function writeRuntime(runtime) {
+  ensureRuntimeDir();
+  fs.writeFileSync(RUNTIME_PATH, `${JSON.stringify(runtime, null, 2)}\n`, { mode: 0o600 });
+}
+
+export function removeRuntime() {
+  try {
+    fs.unlinkSync(RUNTIME_PATH);
+  } catch {
+    // already gone
+  }
+}
+
+export function newToken() {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+export function resolveParakeetModel(explicit) {
+  if (explicit && fs.existsSync(explicit)) return explicit;
+  const base = path.join(
+    HOME,
+    '.cache',
+    'huggingface',
+    'hub',
+    'models--handy-computer--parakeet-ultra-gguf',
+    'snapshots',
+  );
+  try {
+    const snapshots = fs.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory());
+    const candidates = [];
+    for (const snap of snapshots) {
+      const dir = path.join(base, snap.name);
+      for (const entry of fs.readdirSync(dir)) {
+        if (entry.endsWith('.gguf')) candidates.push(path.join(dir, entry));
+      }
+    }
+    candidates.sort((a, b) => Number(b.includes('Q8_0')) - Number(a.includes('Q8_0')));
+    return candidates[0] || '';
+  } catch {
+    return '';
+  }
+}

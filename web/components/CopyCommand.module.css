@@ -1,0 +1,79 @@
+.terminal {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-inset);
+}
+
+.barLabel {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.button:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+
+.button:active {
+  background: #14181b;
+}
+
+.button[data-state='copied'] {
+  color: var(--accent);
+  border-color: rgba(87, 224, 160, 0.45);
+}
+
+.button[data-state='failed'] {
+  color: #f2a0a0;
+  border-color: rgba(242, 160, 160, 0.4);
+}
+
+.icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.pre {
+  padding: 16px 14px 18px;
+  overflow-x: auto;
+  color: var(--text);
+  font-size: 0.875rem;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}

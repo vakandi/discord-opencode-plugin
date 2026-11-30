@@ -1,0 +1,15 @@
+# dependencies
+node_modules/
+
+# next build output
+.next/
+out/
+
+# typescript incremental build info
+*.tsbuildinfo
+
+# next-generated ambient types
+next-env.d.ts
+
+# local env
+.env*.local
