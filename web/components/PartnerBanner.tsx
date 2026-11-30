@@ -1,8 +1,9 @@
 import styles from './PartnerBanner.module.css';
 
-// Partner placement. Kept in one constant so the link can change in a single
-// place, and so no other component has to know where the traffic goes.
+// Partner placements. Kept in one place so the links can change without
+// touching any other component.
 export const PARTNER_URL = 'https://elia.run/';
+export const TOKENS_URL = 'https://token.openbox.cl/';
 
 type Props = {
   variant?: 'strip' | 'panel';
@@ -21,15 +22,26 @@ export default function PartnerBanner({ variant = 'strip' }: Props) {
             <strong>Elia hosts OpenCode</strong> with unlimited tokens, cloud
             or on your machine.
           </p>
-          <a
-            className={styles.stripLink}
-            href={PARTNER_URL}
-            target="_blank"
-            rel="sponsored noreferrer noopener"
-          >
-            elia.run
-            <span aria-hidden="true"> ↗</span>
-          </a>
+          <span className={styles.stripLinks}>
+            <a
+              className={styles.stripLink}
+              href={PARTNER_URL}
+              target="_blank"
+              rel="sponsored noreferrer noopener"
+            >
+              elia.run
+              <span aria-hidden="true"> ↗</span>
+            </a>
+            <a
+              className={styles.stripLink}
+              href={TOKENS_URL}
+              target="_blank"
+              rel="sponsored noreferrer noopener"
+            >
+              token.openbox.cl
+              <span aria-hidden="true"> ↗</span>
+            </a>
+          </span>
         </div>
       </aside>
     );
@@ -56,6 +68,15 @@ export default function PartnerBanner({ variant = 'strip' }: Props) {
           rel="sponsored noreferrer noopener"
         >
           elia.run
+          <span aria-hidden="true"> ↗</span>
+        </a>
+        <a
+          className={styles.secondary}
+          href={TOKENS_URL}
+          target="_blank"
+          rel="sponsored noreferrer noopener"
+        >
+          token.openbox.cl
           <span aria-hidden="true"> ↗</span>
         </a>
         <span className={styles.note}>unlimited tokens · cloud or local</span>

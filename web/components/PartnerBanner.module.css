@@ -61,6 +61,14 @@
   transition: border-color 140ms ease;
 }
 
+.stripLinks {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
 .stripLink:hover {
   border-color: var(--accent);
 }
@@ -136,6 +144,24 @@
 
 .primary:hover {
   filter: brightness(1.08);
+}
+
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 17px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.02em;
+  transition: border-color 140ms ease;
+}
+
+.secondary:hover {
+  border-color: var(--accent);
 }
 
 .note {

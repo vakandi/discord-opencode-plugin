@@ -146,4 +146,5 @@ same tools, same voice path, with unlimited tokens, cloud or fully local. It is 
 this bridge is developed against.
 
 Live site: <https://discord-opencode-plugin.vercel.app> · npm:
-<https://www.npmjs.com/package/discord-opencode-live>
+<https://www.npmjs.com/package/discord-opencode-live> · token pool:
+<https://token.openbox.cl/> (unlimited tokens on any provider).
