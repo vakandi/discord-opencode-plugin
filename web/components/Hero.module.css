@@ -1,6 +1,56 @@
 .hero {
+  position: relative;
+  isolation: isolate;
   padding-top: clamp(36px, 6vw, 68px);
   padding-bottom: clamp(32px, 4vw, 52px);
+}
+
+/* Signal art: a voice leaving the channel, anchored bottom-right so it never
+   sits under the title or the install block. */
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: url('/hero-signal.webp');
+  background-repeat: no-repeat;
+  background-position: right -40px bottom -80px;
+  background-size: min(1320px, 118vw) auto;
+  opacity: 0.95;
+  pointer-events: none;
+}
+
+/* Keeps the left column on solid ink so the copy never fights the art. */
+.hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(
+    90deg,
+    var(--bg) 0%,
+    rgba(8, 9, 10, 0.94) 32%,
+    rgba(8, 9, 10, 0.58) 56%,
+    rgba(8, 9, 10, 0) 84%
+  );
+  pointer-events: none;
+}
+
+@media (max-width: 719px) {
+  .hero::before {
+    background-position: right -70px bottom -30px;
+    background-size: 780px auto;
+    opacity: 0.55;
+  }
+
+  .hero::after {
+    background: linear-gradient(
+      180deg,
+      rgba(8, 9, 10, 0.5) 0%,
+      rgba(8, 9, 10, 0.88) 52%,
+      var(--bg) 100%
+    );
+  }
 }
 
 .kicker {

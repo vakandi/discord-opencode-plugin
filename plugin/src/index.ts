@@ -7,11 +7,28 @@ import { fileURLToPath } from 'node:url';
 const HOME = os.homedir();
 const RUNTIME_PATH = path.join(HOME, '.opencode', 'discord-voice', 'runtime.json');
 const LOG_PATH = path.join(HOME, '.opencode', 'discord-voice', 'daemon.log');
+const CONFIG_PATH = path.join(HOME, '.config', 'opencode', 'discord-voice.json');
 const LOG_MAX_BYTES = Number(process.env.DISCORD_VOICE_LOG_MAX_BYTES || 5_000_000);
 const LOG_KEEP_LINES = 4000;
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_PATH = path.join(PLUGIN_ROOT, 'skills', 'discord-voice-session', 'SKILL.md');
 const SKILL_HINT = 'Charge le skill `discord-voice-session` pour le protocole de session vocale longue.';
+
+// The daemon follows the owner across every mutual guild. The ID is never
+// hardcoded: it comes from DISCORD_VOICE_OWNER_ID or the config file, and an
+// empty value simply leaves the daemon to resolve it from its own config.
+function resolveOwnerId(): string {
+  if (process.env.DISCORD_VOICE_OWNER_ID) return process.env.DISCORD_VOICE_OWNER_ID;
+  try {
+    const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) as { ownerId?: unknown };
+    if (typeof config.ownerId === 'string' && config.ownerId) return config.ownerId;
+  } catch {
+    // config is optional; the daemon has its own fallback
+  }
+  return '';
+}
+
+const OWNER_ID = resolveOwnerId();
 
 // The plugin can run from the repo (plugin/src) or from an installed copy
 // (~/.config/opencode/plugins-v2/discord-voice/plugin). An installed copy
@@ -178,6 +195,7 @@ export default {
   id: 'discord-voice',
   async setup(ctx: any) {
     log('plugin loaded; daemon is started on demand');
+    log('ctx keys', Object.keys(ctx || {}).join(','));
     trimLog();
     const logTimer = setInterval(trimLog, 5 * 60_000);
     (logTimer as any).unref?.();
@@ -201,15 +219,50 @@ export default {
       return call(runtime, '/status');
     };
 
-    const start = async (sessionID: string | undefined, channel: string | undefined, mode: 'live' | 'wake') => {
+    // OpenCode loads the plugin once per request, so a fresh instance starts
+    // with pinnedSession=null even while the daemon still has an owner from
+    // /voice-start. The daemon is the authoritative owner: recover it instead
+    // of refusing to speak after a hot reload. This is not a "last active
+    // session" fallback — only an owner explicitly set by /start is returned.
+    const recoverOwner = async (): Promise<string | null> => {
+      if (pinnedSession) return pinnedSession;
+      try {
+        const runtime = await ensureDaemon();
+        const result = await call(runtime, '/status');
+        const owner = result?.transcript?.owner || result?.owner || null;
+        if (owner) {
+          pinnedSession = String(owner);
+          log('recovered owner', pinnedSession);
+        }
+        return pinnedSession;
+      } catch (error) {
+        log('owner recovery failed', (error as Error).message);
+        return null;
+      }
+    };
+
+    const start = async (
+      sessionID: string | undefined,
+      channel: string | undefined,
+      mode: 'live' | 'wake',
+      agent?: string,
+    ) => {
       const previous = bind(sessionID);
       try {
         const runtime = await ensureDaemon();
         const result = await call(runtime, '/start', {
           method: 'POST',
-          body: { channel, mode, sessionID: pinnedSession },
+          body: { channel, mode, sessionID: pinnedSession, agent: agent || undefined },
         });
-        log('started', result?.voice?.channelName || 'voice', mode, 'owner', result?.owner || 'none');
+        log(
+          'started',
+          result?.voice?.channelName || 'voice',
+          mode,
+          'owner',
+          result?.owner || 'none',
+          'agent',
+          result?.transcript?.wakeName || agent || 'none',
+        );
         return result;
       } catch (error) {
         pinnedSession = previous;
@@ -305,15 +358,25 @@ export default {
         }
       }
       // Session isolation: only the exact session that started voice may
-      // receive turns. An unowned turn (owner=null, e.g. after /stop or a
-      // daemon restart) is never injected, even if this plugin still has a
-      // stale pinned session.
-      if (!pinnedSession) return;
-      if (turn.owner !== pinnedSession) {
-        log('turn ignored: owner', turn.owner || 'none', 'pinned', pinnedSession);
+      // receive turns. Recover the owner from the daemon first because a hot
+      // reload gives this plugin instance a fresh pinnedSession=null.
+      const owner = await recoverOwner();
+      if (!owner) return;
+      if (turn.owner !== owner) {
+        log('turn ignored: owner', turn.owner || 'none', 'pinned', owner);
         return;
       }
-      await injectTurn(pinnedSession, turn);
+      // Several plugin instances consume the same SSE broadcast. Claim the
+      // turn in the daemon so exactly one instance injects it.
+      try {
+        const runtime = await ensureDaemon();
+        const claim = await call(runtime, '/claim', { method: 'POST', body: { id: turn.id } });
+        if (!claim?.claimed) return;
+      } catch (error) {
+        log('claim failed', (error as Error).message);
+        return;
+      }
+      await injectTurn(owner, turn);
     };
 
     const streamEvents = async () => {
@@ -322,7 +385,7 @@ export default {
         abort = new AbortController();
         try {
           const runtime = await ensureDaemon();
-          const res = await fetch(`http://127.0.0.1:${runtime.port}/events`, {
+          const res = await fetch(`http://127.0.0.1:${runtime.port}/events?claim=1`, {
             headers: { 'x-token': runtime.token },
             signal: abort.signal,
           });
@@ -385,10 +448,11 @@ export default {
 
       add('voice-start', 'Join Discord voice and start the live conversation', async (input) => {
         const channel = commandArg(input);
-        const result = await start(input.sessionID, channel, 'live');
+        const result = await start(input.sessionID, channel, 'live', input.agent);
+        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle, avec voice_speak. ${SKILL_HINT}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${SKILL_HINT}`,
           delivery: 'steer',
         });
       });
@@ -433,20 +497,22 @@ export default {
 
       add('voice-wake', 'Join Discord voice but only react to the wake word', async (input) => {
         const channel = commandArg(input);
-        const result = await start(input.sessionID, channel, 'wake');
+        const result = await start(input.sessionID, channel, 'wake', input.agent);
+        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « Elia », avec voice_speak. ${SKILL_HINT}`,
+          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${SKILL_HINT}`,
           delivery: 'steer',
         });
       });
 
       add('start', 'Alias of /voice-start', async (input) => {
         const channel = commandArg(input);
-        const result = await start(input.sessionID, channel, 'live');
+        const result = await start(input.sessionID, channel, 'live', input.agent);
+        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle, avec voice_speak. ${SKILL_HINT}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${SKILL_HINT}`,
           delivery: 'steer',
         });
       });
@@ -511,7 +577,9 @@ export default {
           // Speaking never claims a session. Only /voice-start, /voice-wake
           // or voice_join may bind; otherwise any session that called
           // voice_speak once would start receiving the live transcript.
-          if (!pinnedSession || context?.sessionID !== pinnedSession) {
+          // Recover the daemon's owner after a plugin reload.
+          const owner = await recoverOwner();
+          if (!owner || context?.sessionID !== owner) {
             return textResult(
               'Voice is not active in this session. Run /voice-start (or /voice-wake) in the session that should speak.',
             );
@@ -568,8 +636,17 @@ export default {
         async execute(input: any, context: any) {
           // start() binds and rolls back on failure. Binding here as well
           // would leave a failed join pinned to the caller.
+          log(
+            'voice_join context',
+            JSON.stringify({ keys: Object.keys(context || {}), agent: context?.agent, sessionID: context?.sessionID }),
+          );
           try {
-            const result = await start(context.sessionID, input.channel, input.mode === 'wake' ? 'wake' : 'live');
+            const result = await start(
+              context.sessionID,
+              input.channel,
+              input.mode === 'wake' ? 'wake' : 'live',
+              context?.agent,
+            );
             return textResult(JSON.stringify(result, null, 2), result);
           } catch (error) {
             return textResult(`Voice join failed: ${(error as Error).message}`);

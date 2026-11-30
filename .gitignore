@@ -37,3 +37,5 @@ __pycache__/
 
 # npm pack output
 *.tgz
+.vercel
+.env*

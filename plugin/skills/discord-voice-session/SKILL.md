@@ -29,10 +29,12 @@ Latency is part of the answer. A correct reply that arrives after an awkward sil
 
 ## Wake gating and context
 
-The daemon records all speech. It injects a turn only when Wael says "Elia" (or another configured wake word), or when a wake was detected in the partial. The injected block contains:
+The daemon records all speech. It injects a turn only when Wael says the current agent's name — the wake word is set from the agent at `/voice-start`, so Gilfoyle listens for "Gilfoyle", Elia for "Elia", Setbon for "Setbon" — or when a wake was detected in the partial. The injected block contains:
 
-- `CONTEXTE RÉCENT` — what was said since the last time Elia was addressed.
+- `CONTEXTE RÉCENT` — what was said since the last time the agent was addressed.
 - `DERNIÈRES RÉPLIQUES` — the line that triggered the wake.
+
+The matcher tolerates ASR spellings: "Guilfoy", "Gilles Foy", "Jilfoyle" all wake Gilfoyle. A different agent's name is not your wake word.
 
 Read the context, answer the last line, and do not re-answer older lines. If the block says nobody addressed you, do nothing. Do not treat background chatter as a request.
 

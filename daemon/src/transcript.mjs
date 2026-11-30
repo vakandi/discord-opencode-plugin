@@ -9,6 +9,161 @@ function escapeRe(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function letters(text) {
+  return deaccent(text)
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+}
+
+// ASR spells the same sound several ways ("Gilfoyle" → "Guilfoy" → "Gilles
+// Foy"). Reduce a word to a consonant skeleton so those spellings compare.
+function skeletonWord(word) {
+  let text = letters(word)
+    .replace(/ph/g, 'f')
+    .replace(/th/g, 't')
+    .replace(/ch/g, 's')
+    .replace(/sh/g, 's')
+    .replace(/qu/g, 'k')
+    .replace(/gu([ei])/g, 'g$1')
+    .replace(/g([ei])/g, 'j$1')
+    .replace(/c([eiy])/g, 's$1')
+    .replace(/c/g, 'k')
+    .replace(/q/g, 'k')
+    .replace(/x/g, 'ks')
+    .replace(/z/g, 's')
+    .replace(/v/g, 'f')
+    .replace(/b/g, 'p')
+    .replace(/d/g, 't')
+    .replace(/j/g, 'k')
+    .replace(/g/g, 'k')
+    .replace(/[aeiouy]/g, '')
+    .replace(/(.)\1+/g, '$1');
+  // French silent endings: "Gilles" → "Gill"; "Setbon" keeps its n.
+  return text.replace(/[stx]$/, '');
+}
+
+function skeleton(text) {
+  return String(text || '')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean)
+    .map(skeletonWord)
+    .join('');
+}
+
+// The skeleton maps g/j/k and s/c/z onto the same consonant, which is right
+// inside a word but wrong at the start: "quel" (kl) would otherwise open
+// "Gilfoyle" (klfl), and "c'est bon" (stpn) would open "Setbon" (stpn).
+// Compare the raw first letter against the sounds the wake name can start
+// with, before any skeleton collapsing.
+const FIRST_SOUND = {
+  g: 'gjk',
+  j: 'jg',
+  k: 'kgj',
+  s: 'sz',
+  z: 'zs',
+  c: 'csz',
+  f: 'fvph',
+  v: 'vf',
+  p: 'pb',
+  b: 'bp',
+  t: 'td',
+  d: 'dt',
+  w: 'wv',
+  y: 'yi',
+  i: 'iy',
+  q: 'qk',
+  x: 'xz',
+};
+
+function firstSoundOk(word, wakeFirstLetter) {
+  const first = deaccent(String(word || ''))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')[0] || '';
+  if (!first || !wakeFirstLetter) return false;
+  if (first === wakeFirstLetter) return true;
+  const allowed = FIRST_SOUND[wakeFirstLetter] || wakeFirstLetter;
+  return allowed.includes(first);
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let previous = Array.from({ length: n + 1 }, (_, index) => index);
+  for (let i = 1; i <= m; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
+    }
+    previous = current;
+  }
+  return previous[n];
+}
+
+// Build the spellings an ASR is likely to emit for a name. The regex is the
+// fast exact path; the skeleton comparison below catches the rest.
+function wakeVariants(name) {
+  const base = deaccent(String(name || ''))
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!base) return [];
+  const variants = new Set();
+  const add = (value) => {
+    const clean = String(value || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    if (clean.length >= 2) variants.add(clean);
+  };
+  add(base);
+  add(base.replace(/\s+/g, ''));
+  add(String(name).replace(/([a-z])([A-Z])/g, '$1 $2'));
+  const substitutions = [
+    [/gu/g, 'g'],
+    [/g/g, 'gu'],
+    [/g/g, 'j'],
+    [/ph/g, 'f'],
+    [/f/g, 'ph'],
+    [/y/g, 'i'],
+    [/i/g, 'y'],
+    [/oy/g, 'oi'],
+    [/oi/g, 'oy'],
+    [/c/g, 'k'],
+    [/k/g, 'c'],
+    [/qu/g, 'k'],
+    [/q/g, 'k'],
+    [/ll/g, 'l'],
+    [/l/g, 'll'],
+    [/tt/g, 't'],
+    [/t/g, 'tt'],
+    [/s/g, 'z'],
+    [/z/g, 's'],
+  ];
+  for (const [pattern, replacement] of substitutions) {
+    for (const value of [...variants]) {
+      add(value.replace(pattern, replacement));
+      if (variants.size > 240) break;
+    }
+    if (variants.size > 240) break;
+  }
+  const words = base.split(' ');
+  if (words.length === 1 && base.length >= 6) {
+    add(`${base.slice(0, 3)} ${base.slice(3)}`);
+    add(`${base.slice(0, 4)} ${base.slice(4)}`);
+  }
+  for (const value of [...variants]) {
+    add(value.replace(/e$/, ''));
+    add(value.replace(/s$/, ''));
+    add(value.replace(/t$/, ''));
+  }
+  return [...variants].slice(0, 300);
+}
+
 export class Transcript extends EventEmitter {
   constructor(cfg) {
     super();
@@ -25,8 +180,29 @@ export class Transcript extends EventEmitter {
     this.lastTurn = 0;
     this.lastAddressedAt = 0;
     this.lastPartial = null;
-    this.wakeRe = new RegExp(`\\b(${cfg.wakeWords.map(escapeRe).join('|')})\\b`, 'i');
+    this.wakeName = '';
+    this.wakeVariants = [];
+    this.wakeSkeleton = '';
+    this.wakeFirstLetter = '';
+    this.wakeRe = null;
     this.stopPhrases = cfg.stopPhrases.map((phrase) => deaccent(phrase).toLowerCase());
+    this.setWakeName(cfg.wakeName || cfg.wakeWords?.[0] || 'elia');
+  }
+
+  // The wake word is the agent's name, not a fixed "Elia". Called by /start
+  // with the agent from the OpenCode session, so /voice-start with Gilfoyle
+  // listens for "Gilfoyle", /voice-start with Elia listens for "Elia", etc.
+  setWakeName(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    this.wakeName = clean;
+    this.wakeVariants = wakeVariants(clean);
+    this.wakeSkeleton = skeleton(clean);
+    const compact = this.normalize(clean).replace(/[^a-z0-9]/g, '');
+    this.wakeFirstLetter = compact[0] || '';
+    const alternatives = this.wakeVariants.length ? this.wakeVariants : [this.normalize(clean)];
+    this.wakeRe = new RegExp(`\\b(${alternatives.map(escapeRe).join('|')})\\b`, 'i');
+    log(`wake name=${clean} variants=${alternatives.length} skeleton=${this.wakeSkeleton}`);
   }
 
   setMode(mode) {
@@ -58,7 +234,29 @@ export class Transcript extends EventEmitter {
   }
 
   isWake(text) {
-    return this.wakeRe.test(this.normalize(text));
+    const normalized = this.normalize(text);
+    if (this.wakeRe?.test(normalized)) return true;
+    // Short names ("Elia", "Lia") are too ambiguous for consonant matching;
+    // the exact variant regex above is the only path for them.
+    if (!this.wakeSkeleton || this.wakeSkeleton.length < 3) return false;
+    const words = normalized.split(/[^a-z0-9]+/).filter(Boolean);
+    if (!words.length) return false;
+    const maxWindow = Math.min(3, words.length);
+    // A skeleton distance is only meaningful between comparable words. "quel"
+    // (kl) is two edits away from "Gilfoyle" (klfl) — a 50% difference — so
+    // short candidates are rejected outright and the edit budget stays tight.
+    const threshold = this.wakeSkeleton.length >= 8 ? 2 : 1;
+    const minLength = this.wakeSkeleton.length - 1;
+    for (let size = 1; size <= maxWindow; size += 1) {
+      for (let start = 0; start + size <= words.length; start += 1) {
+        const window = words.slice(start, start + size);
+        if (!firstSoundOk(window[0], this.wakeFirstLetter)) continue;
+        const candidate = skeleton(window.join(' '));
+        if (candidate.length < minLength) continue;
+        if (levenshtein(candidate, this.wakeSkeleton) <= threshold) return true;
+      }
+    }
+    return false;
   }
 
   isStop(text) {
@@ -265,6 +463,8 @@ export class Transcript extends EventEmitter {
     return {
       mode: this.mode,
       owner: this.owner,
+      wakeName: this.wakeName,
+      wakeVariants: this.wakeVariants.length,
       buffered: this.buffer.length,
       bufferChars: this.buffer.reduce((total, entry) => total + entry.text.length, 0),
       notes: this.notes.length,

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { Client, GatewayIntentBits } from 'discord.js';
+import { Client, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
 import {
   AudioPlayerStatus,
   EndBehaviorType,
@@ -106,25 +106,111 @@ export class Voice {
     throw new Error('no voice channel to join (join one, or set channel in config)');
   }
 
-  async resolveChannelSpec(spec) {
-    const wanted = String(spec);
+  async findChannelInGuild(guild, spec) {
+    const wanted = String(spec).trim();
+    if (!wanted) return null;
     // The guild cache can be empty for a beat right after login, and a
     // REST guild fetch does not include channels. Resolve explicitly so the
     // very first /voice-start after daemon boot does not fail.
-    let byId = this.guild.channels.cache.get(wanted);
-    if (!byId) byId = await this.guild.channels.fetch(wanted).catch(() => null);
+    let byId = guild.channels.cache.get(wanted);
+    if (!byId) byId = await guild.channels.fetch(wanted).catch(() => null);
     if (byId?.isVoiceBased()) return byId;
-    let byName = this.guild.channels.cache.find(
-      (channel) => channel.isVoiceBased() && channel.name.toLowerCase() === wanted.toLowerCase(),
-    );
-    if (!byName) {
-      await this.guild.channels.fetch().catch(() => null);
-      byName = this.guild.channels.cache.find(
+    const byName = () =>
+      guild.channels.cache.find(
         (channel) => channel.isVoiceBased() && channel.name.toLowerCase() === wanted.toLowerCase(),
       );
+    let found = byName();
+    if (!found) {
+      await guild.channels.fetch().catch(() => null);
+      found = byName();
     }
-    if (byName) return byName;
-    throw new Error(`voice channel not found: ${spec}`);
+    return found || null;
+  }
+
+  async resolveChannelSpec(spec) {
+    const channel = await this.findChannelInGuild(this.guild, spec);
+    if (!channel) throw new Error(`voice channel not found: ${spec}`);
+    return channel;
+  }
+
+  // The bot can be in several mutual guilds with W. Prefer the configured
+  // guild, then the rest, so an explicit channel name resolves predictably.
+  orderedGuilds() {
+    const guilds = [...(this.client?.guilds?.cache?.values?.() || [])];
+    const configured = this.cfg.guildId ? this.client?.guilds?.cache?.get(this.cfg.guildId) : null;
+    if (!configured) return guilds;
+    return [configured, ...guilds.filter((guild) => guild.id !== configured.id)];
+  }
+
+  async findOwnerVoice(ownerId, guilds) {
+    for (const guild of guilds) {
+      const state = guild.voiceStates?.cache?.get(ownerId);
+      if (!state?.channelId) continue;
+      const channel =
+        guild.channels.cache.get(state.channelId) ||
+        (await guild.channels.fetch(state.channelId).catch(() => null));
+      if (channel?.isVoiceBased()) return { guild, channel };
+    }
+    return null;
+  }
+
+  // Resolve where to connect. `spec` (explicit channel id/name) wins, then W's
+  // current voice room in ANY guild the bot shares with him, then the old
+  // configured-channel / occupied-channel fallbacks.
+  async resolveTarget(spec) {
+    if (!this.client?.guilds?.cache?.size) {
+      const channel = await this.resolveChannel(spec);
+      return { guild: this.guild, channel };
+    }
+    if (!this.client.isReady?.()) await this.login();
+    const guilds = this.orderedGuilds();
+    if (spec) {
+      for (const guild of guilds) {
+        const channel = await this.findChannelInGuild(guild, spec);
+        if (channel) return { guild, channel };
+      }
+      const channel = await this.resolveChannelSpec(spec);
+      return { guild: this.guild, channel };
+    }
+    const ownerId = this.cfg.ownerId || OWNER_ID;
+    if (ownerId) {
+      const found = await this.findOwnerVoice(ownerId, guilds);
+      if (found) return found;
+    }
+    try {
+      const channel = await this.resolveChannel();
+      return { guild: this.guild, channel };
+    } catch (cause) {
+      const names = guilds.map((guild) => guild.name).join(', ');
+      throw new Error(
+        `could not find W in any mutual voice channel (${guilds.length} guild${
+          guilds.length === 1 ? '' : 's'
+        }: ${names || 'none'}); ${cause.message}`,
+      );
+    }
+  }
+
+  async assertCanJoin(guild, channel) {
+    if (!this.client?.user) throw new Error('bot is not logged in');
+    let me = guild.members?.me || null;
+    if (!me && guild.members?.fetch) {
+      me = await guild.members.fetch(this.client.user.id).catch(() => null);
+    }
+    if (!me) throw new Error(`bot is not a member of ${guild.name} (${guild.id})`);
+    const permissions = channel.permissionsFor?.(me);
+    if (!permissions) throw new Error(`cannot read permissions for ${guild.name} / ${channel.name}`);
+    const missing = [];
+    if (!permissions.has(PermissionFlagsBits.ViewChannel)) missing.push('View Channel');
+    if (!permissions.has(PermissionFlagsBits.Connect)) missing.push('Connect');
+    if (!permissions.has(PermissionFlagsBits.Speak)) missing.push('Speak');
+    if (missing.length) {
+      throw new Error(`missing permission(s) in ${guild.name} / ${channel.name}: ${missing.join(', ')}`);
+    }
+    if (channel.userLimit > 0 && channel.members.size >= channel.userLimit) {
+      throw new Error(
+        `voice channel is full: ${guild.name} / ${channel.name} (${channel.members.size}/${channel.userLimit})`,
+      );
+    }
   }
 
   async login() {
@@ -136,26 +222,49 @@ export class Voice {
     this.client.on('warn', (msg) => log(`discord warn: ${msg}`));
     this.client.on('voiceStateUpdate', (oldState, newState) => this.onVoiceState(oldState, newState));
     await this.client.login(this.token);
-    this.guild = this.client.guilds.cache.get(this.cfg.guildId) || (await this.client.guilds.fetch(this.cfg.guildId));
-    if (!this.guild) throw new Error(`guild not found: ${this.cfg.guildId}`);
-    log(`discord logged in as ${this.client.user.tag}`);
+    const configured = this.cfg.guildId ? this.client.guilds.cache.get(this.cfg.guildId) : null;
+    this.guild = configured || this.client.guilds.cache.first() || null;
+    if (!this.guild) throw new Error('bot is not a member of any guild');
+    if (this.cfg.guildId && !configured) {
+      log(`configured guild ${this.cfg.guildId} not found; using ${this.guild.name}`);
+    }
+    log(`discord logged in as ${this.client.user.tag} (${this.client.guilds.cache.size} guilds)`);
     return this.client;
   }
 
   async start(channelSpec) {
-    if (this.connection) return this.status();
     await this.login();
-    const channel = await this.resolveChannel(channelSpec);
-    log(`joining ${this.guild.name} / ${channel.name} (${channel.id})`);
-    this.connection = joinVoiceChannel({
-      channelId: channel.id,
-      guildId: this.guild.id,
-      adapterCreator: this.guild.voiceAdapterCreator,
-      selfDeaf: false,
-      selfMute: false,
-    });
-    this.channel = channel;
-    await entersState(this.connection, VoiceConnectionStatus.Ready, 25_000);
+    const { guild, channel } = await this.resolveTarget(channelSpec);
+    await this.assertCanJoin(guild, channel);
+    if (this.connection) {
+      if (this.guild?.id === guild.id && this.channel?.id === channel.id) return this.status();
+      // The bot is connected elsewhere (possibly another guild). Resolve the
+      // target first, then move, so a failed resolution never drops the
+      // current session.
+      await this.leave();
+    }
+    this.guild = guild;
+    log(`joining ${guild.name} / ${channel.name} (${channel.id})`);
+    try {
+      this.connection = joinVoiceChannel({
+        channelId: channel.id,
+        guildId: guild.id,
+        adapterCreator: guild.voiceAdapterCreator,
+        selfDeaf: false,
+        selfMute: false,
+      });
+      this.channel = channel;
+      await entersState(this.connection, VoiceConnectionStatus.Ready, 25_000);
+    } catch (err) {
+      try {
+        this.connection?.destroy();
+      } catch {
+        // gone
+      }
+      this.connection = null;
+      this.channel = null;
+      throw err;
+    }
 
     this.player = createAudioPlayer();
     this.player.on('error', (err) => error(`audio player: ${err.message}`));

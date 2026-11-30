@@ -1,0 +1,13 @@
+# Nothing that is rebuilt on Vercel, and nothing that is only needed locally.
+# The build runs `cd web && npm install && npm run build`, so the repo root
+# dependencies and the Rust target must never be uploaded.
+node_modules
+web/node_modules
+plugin/node_modules
+web/.next
+web/out
+asr-server/target
+.git
+*.log
+*.tgz
+.DS_Store

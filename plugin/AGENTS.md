@@ -5,55 +5,86 @@ spawns/health-checks the daemon, consumes its SSE stream, injects turns into **o
 All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
 
 ## REGISTRATION (verified API shape)
-- Single export: `export default { id: 'discord-voice', async setup(ctx) {...} }` (index.ts:143).
+- Single export: `export default { id: 'discord-voice', async setup(ctx) {...} }` (index.ts:194).
 - Commands: `ctx.command.transform(editor => editor.add({ name, description, execute }))`
-  (index.ts:317). `ctx.command.list()` returns `{ data: [...] }`, not an array (309).
+  (index.ts:437). The plugin **always** registers; `add()` catches and logs per-command errors
+  instead of skipping a name that a stale transform still lists.
 - Tools: `ctx.tool.transform(editor => editor.add({ name, description, input, execute }))`
-  (index.ts:402). `input` is a JSON Schema with `additionalProperties: false`.
-- Session injection: `ctx.session.prompt({ sessionID, text, delivery: 'queue' })` — `queue`
-  everywhere, never `steer`.
-- 7 commands: `voice-start`/`start`, `voice-stop`/`stop`, `voice-wake`, `voice-status`,
-  `voice-language`. 7 tools: `voice_speak`, `voice_status`, `voice_join`, `voice_leave`,
-  `voice_listen`, `voice_language`, `voice_context`.
+  (index.ts:557). `input` is a JSON Schema with `additionalProperties: false`.
+- Skills: `ctx.skill.transform(editor => editor.add({ id, name, description, autoinvoke, path,
+  content }))` (index.ts:538). The plugin reads `skills/discord-voice-session/SKILL.md`, strips
+  frontmatter and registers it on every setup. Guarded because older hosts may not expose
+  `ctx.skill`.
+- Session injection: `ctx.session.prompt({ sessionID, text, delivery: 'steer' })` — `steer` is
+  used for both the start/wake system prompt and the injected turns (index.ts:345).
+- 7 commands: `voice-start`, `voice-stop`, `voice-status`, `voice-language`, `voice-wake`, and
+  the aliases `start`/`stop` (index.ts:449–527). 7 tools: `voice_speak`, `voice_status`,
+  `voice_join`, `voice_leave`, `voice_listen`, `voice_language`, `voice_context`.
 
 ## SESSION ISOLATION (deliberate)
-- `pinnedSession` is set only by `/voice-start` (`bind()` index.ts:155); there is **no
-  last-active-session fallback**.
-- Incoming turns are dropped unless `turn.owner === pinnedSession` (255) and deduped by
-  `turn.id` in a bounded `seen` set (242).
-- `voice_speak` refuses when `context.sessionID !== pinnedSession` (422).
-- `voice_join` does not bind itself; `start()` binds and rolls back on failure (167–181).
+- `pinnedSession` is bound only by `/voice-start`/`/voice-wake`/`voice_join` via `bind()`
+  (index.ts:210–213); there is **no last-active-session fallback**.
+- `recoverOwner()` (index.ts:227) reads the daemon `/status` owner after a plugin reload and
+  mirrors it into `pinnedSession`; it never binds a new session. `voice_speak` uses it so a
+  reloaded plugin still knows who owns the voice session.
+- Incoming turns are dropped unless `turn.owner === pinnedSession` (index.ts:363) and deduped
+  by `turn.id` in a bounded `seen` set (index.ts:203).
+- Before `injectTurn`, `onTurn` calls `POST /claim` (index.ts:373). If `claimed` is false,
+  another plugin instance won the turn and this one drops it. The daemon's claim set is the
+  cross-instance guard; `seen` only dedupes within one instance.
+- `voice_speak` refuses when `context.sessionID !== pinnedSession` (index.ts:584).
+- `voice_join` does not bind itself; `start()` binds and rolls back on failure (index.ts:244–273).
+- `voice_join` with no channel passes `undefined` to `/start`, which lets the daemon resolve W
+  across every mutual guild. An explicit channel is searched across all guilds; the daemon
+  returns a clear error if W is absent or View/Connect/Speak is missing.
 
 ## DAEMON LIFECYCLE
-- `ensureDaemon()` (99): read `~/.opencode/discord-voice/runtime.json` → probe `/health` →
-  else spawn `node daemon/src/index.mjs --no-join`, detached, log to `daemon.log`, poll
-  runtime+health every 400 ms up to 35 s, else throw.
+- `ensureDaemon()` (index.ts:140): read `~/.opencode/discord-voice/runtime.json` → probe
+  `/health` → else spawn `node daemon/src/index.mjs --no-join`, detached, log to `daemon.log`,
+  poll runtime+health every 400 ms up to 35 s, else throw. The spawn env carries
+  `DISCORD_VOICE_OWNER_ID` so the daemon can follow W even when the config has no `ownerId`.
+- `trimLog()` (index.ts:101) keeps `daemon.log` under `DISCORD_VOICE_LOG_MAX_BYTES` (5 MB) by
+  retaining the last 4000 lines; it runs at setup, before each spawn, and every 5 minutes. The
+  daemon's stderr fd is O_APPEND, so truncating/rewriting is safe.
 - `NODE_CANDIDATES` = `DISCORD_VOICE_NODE`, `/opt/homebrew/opt/node@24/bin/node`, then
-  `/usr/local/bin/node`, then bare `node` (41). Node 24 is the supported runtime.
+  `/usr/local/bin/node`, then bare `node` (index.ts:62). Node 24 is the supported runtime.
 - Repo root resolution: `DISCORD_VOICE_REPO` env → `repo.json {repoRoot}` (written by
-  `sync.sh install`) → `../..`; validated by `daemon/src/index.mjs` existence (16–37).
+  `sync.sh install`) → `../..`; validated by `daemon/src/index.mjs` existence (index.ts:37–60).
 - HTTP auth: `x-token: runtime.token` on every call and on SSE; `/health` is public.
-- SSE: manual `\n\n` frame parser, reconnect backoff 1 s → 15 s cap, `partial` events are
-  logged only, never injected (262–306).
+- SSE: manual `\n\n` frame parser, reconnect backoff 1 s → 15 s cap, connects with
+  `/events?claim=1` (index.ts:388); `partial` events are logged only, never injected.
 
 ## CONVENTIONS
 - TS is executed from source by Bun; **no build step, no tsconfig, no typecheck**.
+- **Wake word = agent name.** `start()` sends `agent` to `/start`; commands pass `input.agent`,
+  `voice_join` passes `context.agent`. The daemon's `Transcript.setWakeName()` builds the
+  variants. Do not hardcode "Elia" in prompts; use `result.transcript.wakeName` or the agent.
 - `ctx: any` and `input: any` are the current style; the installed `@opencode/plugin` types
   are not used.
 - Tool/command failures are returned as `textResult()` text, **never thrown**.
 - English descriptions, French prompt payloads (`[Vocal Discord …]`).
-- `setup` returns a cleanup that aborts SSE but **does not stop the daemon** (562).
+- `setup` returns a cleanup that aborts SSE and clears the log-trim interval but **does not stop
+  the daemon** (index.ts:729).
 
 ## ANTI-PATTERNS / GOTCHAS
 - Do not add npm deps here: `plugin/package.json` has no dependencies by design. Native voice
   modules belong to the daemon. `plugin/package-lock.json` is stale — ignore it.
 - `index.js` imports `./src/index.ts`; this only works under Bun (or Node TS-stripping), never
   assume plain Node can load it.
-- Commands are skipped if the name already exists (319): after a hot reload, the old handler
-  can survive. Restart OpenCode when a command's behavior changes.
+- `add()` catches per-command registration errors and logs them (index.ts:441–446); setup does
+  not abort. A stale command handler can still survive a hot reload, so restart OpenCode when
+  a command's behavior changes.
 - `ensureDaemon()` can race across concurrent callers; only the daemon's own `/health`
   singleton guard prevents duplicates.
-- `spawn` has no `error` listener (105) — an ENOENT becomes an unhandled host error.
+- `spawn` has no `error` listener (index.ts:156) — an ENOENT becomes an unhandled host error.
+- `seen` is per plugin instance. It cannot dedupe across instances; `/claim` is the only
+  cross-instance guard. Do not inject before checking `claimed`.
+- `voice_join`'s description still says `mode=live sends every turn` (index.ts:627) — stale.
+  Both modes are wake-gated in the daemon; `mode` is only a label in the system prompt.
+- Do not assume `ctx.skill` exists. Registration is wrapped in a capability check so an older
+  host still loads commands/tools instead of failing setup.
+- The skill file must ship inside `plugin/skills/`; `sync.sh` rsyncs it. If it is missing,
+  registration logs a warning and the voice session still works without the protocol.
 
 ## DEPLOY
 ```bash

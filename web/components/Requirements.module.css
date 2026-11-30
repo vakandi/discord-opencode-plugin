@@ -33,3 +33,22 @@
   overflow-wrap: anywhere;
   min-width: 0;
 }
+
+.modelLogo {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  vertical-align: -3px;
+  margin-right: 7px;
+}
+
+.modelLink {
+  color: var(--text);
+  border-bottom: 1px solid var(--line-strong);
+  transition: border-color 140ms ease;
+}
+
+.modelLink:hover {
+  border-color: var(--accent);
+}

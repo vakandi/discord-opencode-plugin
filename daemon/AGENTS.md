@@ -8,8 +8,8 @@ pure ESM (`.mjs`), no TypeScript.
 | File | Unit | Role |
 |---|---|---|
 | `src/index.mjs` | `main()` | entrypoint, singleton guard, runtime token, signal handling |
-| `src/voice.mjs` | `Voice` | join, per-user receive, VAD, partial/final, playback, barge-in |
-| `src/transcript.mjs` | `Transcript extends EventEmitter` | live/wake/off, wake match, turn batching, buffer |
+| `src/voice.mjs` | `Voice` | join, multi-guild target resolution, permissions, receive, VAD, playback |
+| `src/transcript.mjs` | `Transcript extends EventEmitter` | live/wake/off, wake match, turn batching, bounded buffer + notes |
 | `src/asr.mjs` | `Asr` | spawn/health-check asr-server, `/transcribe`, Handy fallback |
 | `src/tts.mjs` | `Tts` | edge-tts streaming + file synth, voice/tone resolution |
 | `src/http.mjs` | `HttpApi` | routes, token auth, SSE `/events` |
@@ -19,10 +19,36 @@ pure ESM (`.mjs`), no TypeScript.
 ## HTTP API (`127.0.0.1` only)
 - Public: `GET /health` (pid/uptime/asr state — singleton probe).
 - Token-gated (`x-token` or `Authorization: Bearer`, timing-safe): `GET /status`,
-  `GET /transcript`, `GET /events` (SSE), `POST /start`, `/stop`, `/listen`, `/mode`,
-  `/language`, `/speak`. 1 MB body cap. Errors `{"ok":false,"error"}`.
-- `/start` sets `owner = sessionID` and mode `live|wake`; `/mode off` leaves voice.
+  `GET /transcript`, `GET /events` (SSE; `?claim=1` marks a claim-capable subscriber),
+  `POST /start`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/speak`.
+  1 MB body cap. Errors `{"ok":false,"error"}`.
+- `/start` sets `owner = sessionID`, mode `live|wake`, and (if `agent` is present)
+  `transcript.setWakeName(agent)`; `/mode off` leaves voice.
+- `/start` with no `channel` passes `undefined` on purpose: `Voice.resolveTarget` follows W into
+  his current voice room in any mutual guild, then falls back to the configured/occupied channel.
+  An explicit channel is searched across all mutual guilds (configured guild first).
 - `/language` persists to the user config via `saveConfig`.
+
+## WAKE WORD
+- `/start` passes `body.agent` to `Transcript.setWakeName()`; the wake word is the agent's
+  name (`gilfoyle`, `elia`, `setbon`...), not a fixed "Elia".
+- `wakeVariants(name)` builds the ASR spellings (cap 300; early break at 240);
+  `setWakeName` builds the exact regex. `skeleton()` reduces words to consonants
+  (`gilfoyle` → `klfl`).
+- `isWake` first tries the exact regex. For skeletons ≥3 chars it slides 1–3-word windows:
+  `firstSoundOk(window[0], wakeFirstLetter)` rejects the wrong initial sound, `minLength =
+  wakeSkeleton.length - 1` rejects short words, and Levenshtein ≤ 1 (≤ 2 for skeletons ≥8)
+  catches the rest. Short names (skeleton <3) use exact variants only.
+- A wake in a partial opens a 5 s window; a final inside it is a wake turn. `engaged` closes
+  after the wake turn flushes.
+
+## TARGET RESOLUTION
+- `Voice.resolveTarget(spec)`: explicit id/name across mutual guilds → W's voice state in any
+  mutual guild → configured channel → any occupied channel. Errors name the guilds checked.
+- `Voice.assertCanJoin(guild, channel)`: View Channel + Connect + Speak, plus `userLimit`.
+- `Voice.start()` resolves and checks permissions **before** leaving an existing connection, then
+  joins the target guild and destroys the connection on failure. `login()` falls back to the
+  first guild when the configured `guildId` is no longer available.
 
 ## VOICE PIPELINE
 - One independent stream per Discord user (no diarization): `subscribe(userId, {end: Manual})`
@@ -30,7 +56,7 @@ pure ESM (`.mjs`), no TypeScript.
   `FRAME_BYTES=640` (20 ms); `MIN_BYTES_PER_MS=32`.
 - Energy VAD: `max(180, noiseFloor*2.5)`, adaptive floor EMA, 60 ms onset, 200 ms preroll,
   `silenceMs` hangover, `maxUtteranceSeconds` cap. **Discord `speaking stop` is a no-op**
-  (voice.mjs:404) — never re-introduce it as a segmenter.
+  (voice.mjs:538) — never re-introduce it as a segmenter.
 - Partials: every `partialEveryMs`, decode only the last `partialWindowMs` tail; skipped during
   silence and while `partialBusy`. Stale results dropped via `generation`.
 - Finals: whole utterance → `asr.transcribe` → `transcript.push`; serialized by `pipeline.chain`.
@@ -58,18 +84,30 @@ pure ESM (`.mjs`), no TypeScript.
 - Discord token: `DISCORD_BOT_TOKEN` → `~/.config/mcp/mcp_servers.json`
   (`mcpServers|servers['discord-server-mcp'].env`); throws if missing.
 - Model: explicit `asr.model`, else newest GGUF in the Handy HF cache, Q8_0 first.
+- Owner lookup: `ownerId` in the config or `DISCORD_VOICE_OWNER_ID` (the plugin always passes W's
+  ID). Long-session caps: `contextMaxChars` (8000), `bufferMaxEntries` (600),
+  `bufferMaxChars` (60000), `notesMaxEntries` (20).
 
 ## CONVENTIONS
 - Errors are logged and swallowed (`catch {} // gone`); the daemon must not crash on a
   transient failure. Logs to **stderr** (`log.mjs`), optionally appended to `DISCORD_VOICE_LOG`.
+  The plugin trims the stderr-backed `daemon.log`; the daemon itself does not own log rotation.
 - Localhost-only bind + timing-safe token compare + 0600 runtime are load-bearing.
+- The transcript is **wake-gated**: background speech is buffered, never injected. `trim()` caps
+  by time, entries and characters; important evicted lines move to `notes`, and `context()` keeps
+  those notes while trimming the recent tail.
+- **One turn, one injection.** `/claim` keeps a bounded (1000) set of turn IDs; the first
+  plugin instance to claim a `turn.id` injects it. `broadcast` sends `turn` events to
+  `claimClients` (SSE `?claim=1`); with no claim-capable client it sends to the newest client
+  only, so stale plugin instances cannot each inject the same turn.
 
 ## KNOWN DEFECTS / TRAPS
-- `finalize` zeroes `silenceRun` before the tail-trim check → tail-trim is dead code (414 vs 417).
-- On connection loss (voice.mjs:148) `pipelines` is not drained: ffmpeg/streams leak.
+- `finalize` zeroes `silenceRun` before the tail-trim check → tail-trim is dead code.
+- On connection loss `pipelines` is not drained: ffmpeg/streams leak.
 - `allowUsers` exists in config and is **never enforced**.
-- `prism-media` is imported but undeclared (transitive dep); `@snazzah/davey` is declared
-  ^0.2.0 while voice nests 0.1.12.
+- `@snazzah/davey` is declared ^0.2.0 while `@discordjs/voice` nests 0.1.12.
+- Old plugin instances connected without `?claim=1` receive turns only when no claim-capable
+  client is connected (newest only). Restart OpenCode to load the claim path.
 - Streaming `speak()` returns `{bytes:0, duration:null}`; don't trust those fields.
 - `streamAvailable()` only checks the script file, not `edge_tts` importability.
 

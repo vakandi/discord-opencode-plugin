@@ -1,73 +1,82 @@
 # PROJECT KNOWLEDGE BASE
 
 **Generated:** 2026-11-30
-**Commit:** 50cbc6e
+**Commit:** 5b408c7
 **Branch:** main
 
 ## OVERVIEW
 Discord voice bridge for **OpenCode V2**. The bot joins a voice channel, transcribes every
-speaker locally on the Mac GPU (Parakeet Ultra GGUF, Metal), injects completed human turns into
-a bound OpenCode session, and speaks **only** through the `voice_speak` tool. Three processes:
-OpenCode plugin (Bun), Node 24 daemon (Discord gateway, VAD, TTS), Rust ASR server (Metal).
+speaker locally (Parakeet Ultra GGUF, Metal), injects wake-addressed turns into a bound OpenCode
+session, and speaks **only** through `voice_speak`. Three processes: OpenCode plugin (Bun), Node
+24 daemon (gateway, VAD, TTS), Rust ASR server (Metal). The wake word is the agent's name, set at
+`/voice-start`/`voice_join` (Gilfoyle → "Gilfoyle" + ASR spellings like "Guilfoy"). The plugin
+registers the `discord-voice-session` skill.
 
 ## STRUCTURE
 ```
 discord-opencode-plugin/
-├── plugin/          OpenCode V2 plugin (TS) — tools, commands, daemon lifecycle, SSE -> session
-├── daemon/          Node 24 sidecar — gateway, voice receive, VAD, wake, TTS, local HTTP/SSE
-│   └── scripts/     edge_stream.py (edge-tts -> MP3 chunks on stdout)
-├── asr-server/      Rust Metal ASR server (transcribe-cpp, Parakeet Ultra)
-├── bin/cli.mjs      npm CLI — install / upgrade / status / uninstall / doctor
-├── lib/             CLI internals (opencode.json edits, npm registry, paths)
-├── web/             Next.js landing page, static export (`output: 'export'` -> web/out)
-├── test/            node:test suites (transcript, vad) — import daemon modules directly
-├── config.example.json   tracked mirror; real config lives outside the repo
+├── plugin/          OpenCode V2 plugin (TS) — commands, tools, skill, SSE -> session
+├── daemon/          Node 24 sidecar — gateway, VAD, wake, TTS, local HTTP/SSE
+├── asr-server/      Rust Metal ASR (transcribe-cpp, Parakeet Ultra)
+├── bin/ + lib/      npm CLI (install/upgrade/status/doctor) + internals
+├── web/             Next.js landing page, static export -> web/out
+├── test/            node:test suites (transcript, vad, channel)
+├── config.example.json   tracked mirror; real config outside the repo
 ├── sync.sh          installs plugin into ~/.config/opencode/plugins-v2/discord-voice
-└── PLAN.md          design decisions, measured latencies, milestones, risks
+└── PLAN.md          design decisions, latencies, milestones, risks
 ```
 
-Data flow: Discord voice → daemon (opus decode, ffmpeg 48k→16k mono, energy VAD) →
-asr-server → transcript buffer → SSE `turn`/`partial` → plugin → `ctx.session.prompt` →
-agent → `voice_speak` tool → daemon `/speak` → edge-tts → Discord.
+Data flow: Discord voice → daemon (opus, ffmpeg 48k→16k, energy VAD) → asr-server → transcript
+buffer → wake gate → SSE `turn`/`partial` → plugin → `ctx.session.prompt` → agent → `voice_speak`
+→ daemon `/speak` → edge-tts → Discord. Only a wake-addressed turn is injected; every plugin
+instance consumes the same broadcast, so `/claim` lets the first claimant inject and the rest
+drop it. The buffer is bounded by time/entries/chars; important evicted lines move to `notes`.
 
 ## WHERE TO LOOK
 | Task | Location |
 |------|----------|
 | Add/modify a slash command or agent tool | `plugin/src/index.ts` |
-| Voice join, receive, segmentation, playback, barge-in | `daemon/src/voice.mjs` |
-| Rolling buffer, wake word, turn aggregation, stop phrases | `daemon/src/transcript.mjs` |
+| Voice join, receive, VAD, playback, cross-guild owner lookup | `daemon/src/voice.mjs` |
+| Rolling buffer, wake word, turn aggregation, compaction, notes | `daemon/src/transcript.mjs` |
+| Dynamic wake word (agent name, variants, first-sound guard) | `daemon/src/transcript.mjs`, `daemon/src/http.mjs` (`/start`), `plugin/src/index.ts` (`start`) |
+| Agent voice protocol | `plugin/skills/discord-voice-session/SKILL.md` |
 | ASR client, partial/final decode, Handy fallback | `daemon/src/asr.mjs` |
 | TTS synthesis/streaming | `daemon/src/tts.mjs`, `daemon/scripts/edge_stream.py` |
-| HTTP API + SSE | `daemon/src/http.mjs` |
+| HTTP API + SSE, `/claim`, `?claim=1` | `daemon/src/http.mjs`, `plugin/src/index.ts` |
 | Config defaults, tokens, Parakeet model resolution | `daemon/src/config.mjs` |
-| ASR engine / HTTP contract | `asr-server/src/main.rs` |
 | Deploy the plugin to the live OpenCode install | `sync.sh` |
+| Landing page, partner banner, build/deploy | `web/app/page.tsx`, `web/components/`, `web/AGENTS.md`, `vercel.json` |
 | Why a choice was made (latencies, alternatives) | `PLAN.md` |
 
 ## CODE MAP
 | Symbol / unit | Type | Location | Role |
 |---|---|---|---|
-| `default { id, setup(ctx) }` | plugin object | `plugin/src/index.ts` | registers 7 commands + 7 tools |
+| `default { id, setup(ctx) }` | plugin object | `plugin/src/index.ts` | 7 commands + 7 tools + skill |
 | `Voice` | class | `daemon/src/voice.mjs` | gateway, join, per-user PCM, VAD, playback |
-| `Transcript` | class | `daemon/src/transcript.mjs` | live/wake/off, wake match, turn batching |
-| `AsrClient` | class | `daemon/src/asr.mjs` | spawns/health-checks asr-server, Handy fallback |
-| `createServer` | function | `daemon/src/http.mjs` | localhost API, token auth, SSE `/events` |
-| `loadConfig` / `saveConfig` | functions | `daemon/src/config.mjs` | deep-merge defaults, 0600 writes |
-| HTTP handler | fn | `asr-server/src/main.rs` | `/health`, `/transcribe`, `/shutdown` |
+| `Transcript` | class | `daemon/src/transcript.mjs` | live/wake/off, wake match, turn batching, notes |
+| `setWakeName` / `isWake` | methods | `daemon/src/transcript.mjs` | agent-name wake word, variants, first-sound guard |
+| `Asr` | class | `daemon/src/asr.mjs` | spawns/health-checks asr-server, Handy fallback |
+| `HttpApi` | class | `daemon/src/http.mjs` | localhost API, token auth, SSE `/events`, `/claim` |
+| `recoverOwner` / `claim` | functions | `plugin/src/index.ts` | owner recovery + cross-instance arbitration |
 
 ## CONVENTIONS
 - **Pure ESM**: root and plugin `"type": "module"`; daemon files are `.mjs`.
-- **Node 24 required at runtime** (README pins `/opt/homebrew/opt/node@24/bin/node`).
-  `engines` says `>=22.12` but the default `node` on this Mac is v20 — run Node 24 explicitly.
+- **Node 24 at runtime** (`/opt/homebrew/opt/node@24/bin/node`); `engines` says >=22.12, default is v20.
 - Tests use built-in `node:test` + `node:assert/strict`; **no test dependencies**.
-- Config is out-of-repo: real file `~/.config/opencode/discord-voice.json`, only
-  `config.example.json` is tracked. `saveConfig` writes mode `0600`.
-- Secrets: Discord token from `DISCORD_BOT_TOKEN` or
-  `~/.config/mcp/mcp_servers.json` → `mcpServers['discord-server-mcp'].env`. Never in repo.
-- Runtime discovery: `~/.opencode/discord-voice/runtime.json` (port + daemon/ASR tokens, 0600).
+- Config is out-of-repo: `~/.config/opencode/discord-voice.json`, only `config.example.json` is
+  tracked. `saveConfig` writes `0600`.
+- Secrets: Discord token from `DISCORD_BOT_TOKEN` or `~/.config/mcp/mcp_servers.json`
+  (`discord-server-mcp`). Never in repo. Runtime: `~/.opencode/discord-voice/runtime.json` (0600).
 - HTTP errors are `{"ok":false,"error":"..."}`; success `ok:true`. Logs go to stderr.
-- `plugin/` in this repo is a **source tree**; `sync.sh install` rsyncs it to
+- `plugin/` is a **source tree**; `sync.sh install` rsyncs it to
   `~/.config/opencode/plugins-v2/discord-voice/plugin` and rewrites `opencode.json`.
+- `voice_join` with no channel follows W into his current voice room in **any mutual guild**;
+  explicit channels are searched across guilds. Missing View/Connect/Speak names the guilds checked.
+- **Wake word = agent name.** `start()` sends `agent` to `/start` → `Transcript.setWakeName()`.
+  `wakeVariants()` (≤300), `skeleton()` + `firstSoundOk()` + Levenshtein; short names exact only.
+- **One turn, one injection.** `/claim` (bounded IDs) lets the first plugin instance inject;
+  SSE clients use `?claim=1`; with none, the daemon sends turns to the newest client only.
+- The plugin registers `discord-voice-session` via `ctx.skill.transform`; `sync.sh` copies it.
 
 ## ANTI-PATTERNS (THIS PROJECT)
 - **No second TTS path.** Never parse assistant text or auto-speak replies. `voice_speak` is
@@ -78,6 +87,16 @@ agent → `voice_speak` tool → daemon `/speak` → edge-tts → Discord.
 - **Never commit the Discord token** or the real config/runtime JSON.
 - **Never load Qwen3-ASR alongside Parakeet** — one model per ASR process.
 - **No auto-join at OpenCode startup** (`autoJoin: false`); `/voice-start` is explicit.
+- **Never hardcode a single guild for owner lookup.** W may be in any guild the bot shares with
+  him; scan `client.guilds.cache` and check View/Connect/Speak before joining.
+- **Never inject background chatter.** Only the wake-addressed turn reaches the agent; the rest
+  is context for the next wake.
+- **Never inject a turn with `wake: false`.** The daemon already gates on wake; the plugin's
+  `seen` set is per instance and cannot dedupe across instances.
+- **Never let every plugin instance inject.** Claim the turn in the daemon (`/claim`) before
+  `injectTurn`; the SSE broadcast reaches every instance.
+- **Never loosen the wake skeleton for short words.** `quel` (kl) is two edits from `klfl`;
+  `firstSoundOk` and `minLength = wakeSkeleton.length - 1` are load-bearing.
 
 ## COMMANDS
 ```bash
@@ -85,7 +104,7 @@ agent → `voice_speak` tool → daemon `/speak` → edge-tts → Discord.
 npm install
 npm run build:asr        # cargo release build -> asr-server/target/release/asr-server
 npm run daemon           # run daemon standalone
-npm test                 # node --test test/*.test.mjs
+npm test                 # node --test test/*.test.mjs (20 tests)
 ./sync.sh install        # copy plugin + register in opencode.json
 ./sync.sh check          # verify installed copy, repo.json, config entry
 ./sync.sh restart-daemon # stop daemon so next voice command starts fresh
@@ -110,12 +129,18 @@ npm pack && npm publish --access public
 cd web && PATH="/opt/homebrew/opt/node@24/bin:$PATH" npm run build   # -> web/out
 ```
 Static export only: no API routes, no middleware, no `next/image` optimisation, no
-`next/font/google`. Vercel builds from `web/` with output `out`.
+`next/font/google`. Root `vercel.json` sets `installCommand: cd web && npm install`,
+`buildCommand: cd web && npm run build`, `outputDirectory: web/out`; the Vercel project is
+`discord-opencode-plugin`. `.vercelignore` must be tracked for git-based deploys. Landing-page
+details: `web/AGENTS.md`. The page carries a sponsored `elia.run` banner.
 
 ## NOTES
 - `asr-server/target/`, `node_modules/`, `plugin/node_modules/` are generated — ignore them.
 - The ASR binary is **not** shipped by `sync.sh`; build it in-repo on each machine.
 - Daemon and ASR server bind localhost only; ASR `127.0.0.1` is hardcoded.
 - Git history is a single commit; expect a large uncommitted working tree during development.
-- Live end-to-end voice test (join → turn → `voice_speak` → barge-in) is still unproven;
-  unit/integration coverage stops at VAD + transcript.
+- Live voice playback is verified (streaming TTS produced audible MP3; W confirmed). Barge-in
+  defaults to `true` (`daemon/src/config.mjs:62`); the live machine config sets `false` because
+  it was killing TTS. Re-enable only with an echo guard.
+- `npm test` covers transcript, VAD and channel resolution (20 tests at last run).
+- AGENTS.md hierarchy: root, `daemon/`, `plugin/`, `asr-server/`, `web/`; no CI (all manual).

@@ -1,0 +1,146 @@
+/* Partner placement. Deliberately quieter than the product sections: a tinted
+   rule at the top, one card at the bottom. No animation, no accent border on
+   hover beyond the existing tokens. */
+
+.strip {
+  border-block: 1px solid var(--line);
+  background: linear-gradient(
+    90deg,
+    rgba(87, 224, 160, 0.05),
+    rgba(87, 224, 160, 0.015) 55%,
+    transparent
+  );
+}
+
+.stripInner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding-block: 12px;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.stripText {
+  flex: 1 1 260px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.stripText strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.stripLink {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  color: var(--accent);
+  border-bottom: 1px solid rgba(87, 224, 160, 0.35);
+  padding-bottom: 2px;
+  transition: border-color 140ms ease;
+}
+
+.stripLink:hover {
+  border-color: var(--accent);
+}
+
+.panel {
+  display: grid;
+  gap: clamp(20px, 3vw, 40px);
+  margin-top: var(--section-step);
+  padding: clamp(22px, 3.2vw, 36px);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background:
+    radial-gradient(
+      120% 140% at 100% 0%,
+      rgba(87, 224, 160, 0.07),
+      transparent 60%
+    ),
+    var(--bg-raised);
+}
+
+@media (min-width: 860px) {
+  .panel {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.6fr);
+    align-items: center;
+  }
+}
+
+.kicker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.panelTitle {
+  margin-top: 10px;
+  font-size: clamp(1.375rem, 2.6vw, 1.875rem);
+  line-height: 1.15;
+  letter-spacing: -0.022em;
+}
+
+.panelText {
+  margin-top: 10px;
+  max-width: 62ch;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 18px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: filter 140ms ease;
+}
+
+.primary:hover {
+  filter: brightness(1.08);
+}
+
+.note {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}

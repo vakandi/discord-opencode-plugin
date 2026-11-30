@@ -161,3 +161,48 @@ test('final turn keeps full speaker objects and the voice channel', async () => 
   assert.equal(turns[0].speakers[0].username, 'test_user');
   assert.equal(turns[0].speakers[1].displayName, 'Julien');
 });
+
+test('the wake word is the agent name, with phonetic variants', () => {
+  const transcript = makeTranscript();
+  transcript.setWakeName('gilfoyle');
+  assert.equal(transcript.status().wakeName, 'gilfoyle');
+  for (const phrase of ['Gilfoyle', 'Guilfoy', 'Gilles Foy', 'Gill Foyle', 'Jilfoyle', 'Gilfoyl', 'Kilfoyle']) {
+    assert.equal(transcript.isWake(phrase), true, phrase);
+  }
+  for (const phrase of [
+    'Elia',
+    'A she did',
+    'C’est bon',
+    'On parle de la réunion',
+    // Live regression: "quel"/"quelle"/"école" all reduce to the consonant
+    // skeleton "kl", which used to sit two edits from "Gilfoyle" (klfl) and
+    // opened the wake gate on ordinary meeting speech.
+    'Quel est le programme',
+    'Quelles caractéristiques',
+    'L’école',
+    'Calme toi',
+    'Plus de sport, c’est-à-dire dans quelles caractéristiques, dans quel paramètre',
+    'Si c’est avoir plus de judo à l’école, non, ça ne va pas être ça',
+    'Merci. Trop sédentaire et ça c’est quelque chose que je',
+  ]) {
+    assert.equal(transcript.isWake(phrase), false, phrase);
+  }
+});
+
+test('a short agent name does not match a common phrase by sound', () => {
+  const transcript = makeTranscript();
+  transcript.setWakeName('setbon');
+  assert.equal(transcript.isWake('Setbon'), true);
+  assert.equal(transcript.isWake('Set bon'), true);
+  assert.equal(transcript.isWake('C’est bon'), false);
+});
+
+test('switching agent changes the wake word at runtime', () => {
+  const transcript = makeTranscript();
+  transcript.setWakeName('gilfoyle');
+  assert.equal(transcript.isWake('Gilfoyle'), true);
+  transcript.setWakeName('elia');
+  assert.equal(transcript.isWake('Elia'), true);
+  assert.equal(transcript.isWake('Gilfoyle'), false);
+  assert.equal(transcript.status().wakeName, 'elia');
+});

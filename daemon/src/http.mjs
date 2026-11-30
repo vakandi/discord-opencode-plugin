@@ -54,6 +54,8 @@ export class HttpApi {
     this.transcript = transcript;
     this.server = null;
     this.clients = new Set();
+    this.claimClients = new Set();
+    this.claimed = new Set();
     this.heartbeat = null;
     this.startedAt = Date.now();
     this.onTurn = (turn) => this.broadcast({ type: 'turn', turn });
@@ -63,11 +65,27 @@ export class HttpApi {
 
   broadcast(event) {
     const frame = `data: ${JSON.stringify(event)}\n\n`;
-    for (const client of this.clients) {
+    let clients = this.clients;
+    if (event.type === 'turn') {
+      if (this.claimClients.size) {
+        // Claim-capable subscribers: every instance sees the turn, but the
+        // daemon's /claim endpoint lets exactly one of them inject it.
+        clients = this.claimClients;
+      } else {
+        // Transitional: an older plugin instance is still connected without
+        // ?claim=1. Send the turn to the newest client only, so N stale
+        // instances cannot each inject the same turn.
+        const newest = [...this.clients].pop();
+        clients = newest ? new Set([newest]) : new Set();
+      }
+    }
+    for (const client of clients) {
       try {
         client.write(frame);
       } catch {
+        clients.delete(client);
         this.clients.delete(client);
+        this.claimClients.delete(client);
       }
     }
   }
@@ -105,7 +123,11 @@ export class HttpApi {
       });
       res.write(': connected\n\n');
       this.clients.add(res);
-      req.on('close', () => this.clients.delete(res));
+      if (url.searchParams.get('claim') === '1') this.claimClients.add(res);
+      req.on('close', () => {
+        this.clients.delete(res);
+        this.claimClients.delete(res);
+      });
       return;
     }
 
@@ -123,18 +145,45 @@ export class HttpApi {
     if (url.pathname === '/start' && method === 'POST') {
       const body = await readBody(req);
       // Pick up a channel saved after the daemon started, so editing
-      // discord-voice.json does not require a daemon restart.
+      // discord-voice.json does not require a daemon restart. An omitted
+      // body.channel stays undefined on purpose: voice.start() then follows W
+      // across every mutual guild before falling back to this configured one.
       const live = loadConfig();
-      const channel = body.channel || live.channel || this.cfg.channel;
-      if (channel) this.cfg.channel = channel;
+      if (live.channel) this.cfg.channel = live.channel;
+      const channel = body.channel || undefined;
       const mode = body.mode === 'wake' ? 'wake' : 'live';
       const sessionID = body.sessionID ? String(body.sessionID) : null;
+      // The wake word is the agent's name (gilfoyle, elia, setbon...), sent by
+      // the plugin from the OpenCode session. No agent → keep the last one.
+      if (body.agent) this.transcript.setWakeName(String(body.agent));
       await this.voice.start(channel);
       this.voice.setListen(true);
       this.transcript.setOwner(sessionID);
       this.transcript.setMode(mode);
-      log(`start owner=${sessionID || 'none'} mode=${mode}`);
-      return send(res, 200, { ok: true, mode, owner: this.transcript.owner, voice: this.voice.status() });
+      log(`start owner=${sessionID || 'none'} mode=${mode} wake=${this.transcript.wakeName || 'none'}`);
+      return send(res, 200, {
+        ok: true,
+        mode,
+        owner: this.transcript.owner,
+        transcript: this.transcript.status(),
+        voice: this.voice.status(),
+      });
+    }
+
+    // One turn must be injected once, even though OpenCode keeps several
+    // plugin instances alive and each one consumes the same SSE broadcast.
+    // The daemon is the single arbiter: the first claim wins.
+    if (url.pathname === '/claim' && method === 'POST') {
+      const body = await readBody(req);
+      const id = body.id ? String(body.id) : '';
+      if (!id) return send(res, 400, { ok: false, error: 'id required' });
+      if (this.claimed.has(id)) return send(res, 200, { ok: true, claimed: false });
+      this.claimed.add(id);
+      if (this.claimed.size > 1000) {
+        const oldest = this.claimed.values().next().value;
+        this.claimed.delete(oldest);
+      }
+      return send(res, 200, { ok: true, claimed: true });
     }
 
     if (url.pathname === '/stop' && method === 'POST') {
@@ -156,7 +205,7 @@ export class HttpApi {
       if (mode === 'off') {
         await this.voice.leave();
       } else if (!this.voice.status().connected) {
-        await this.voice.start(body.channel || this.cfg.channel);
+        await this.voice.start(body.channel || undefined);
       }
       this.transcript.setMode(mode);
       return send(res, 200, { ok: true, mode, owner: this.transcript.owner, voice: this.voice.status() });

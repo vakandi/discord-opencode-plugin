@@ -1,5 +1,15 @@
 # discord-opencode-plugin
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/vakandi/discord-opencode-plugin/main/web/public/og.png" alt="OpenCode, in the voice channel — every speaker transcribed locally on the Mac GPU, answered through one tool." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://discord-opencode-plugin.vercel.app"><img src="https://img.shields.io/badge/live%20site-discord--opencode--plugin.vercel.app-57e0a0?style=flat-square&labelColor=08090a" alt="Live site"></a>
+  <a href="https://www.npmjs.com/package/discord-opencode-live"><img src="https://img.shields.io/badge/npm-discord--opencode--live-57e0a0?style=flat-square&labelColor=08090a" alt="npm package"></a>
+  <a href="https://elia.run/"><img src="https://img.shields.io/badge/sponsor-elia.run%20%C2%B7%20unlimited%20tokens-57e0a0?style=flat-square&labelColor=08090a" alt="Sponsored by Elia — unlimited tokens for OpenCode"></a>
+</p>
+
 Discord voice bridge for **OpenCode V2**. The bot joins a voice channel, transcribes each
 speaker locally on the Mac GPU with **Parakeet Ultra** (GGUF, Metal), and forwards the
 conversation to a real OpenCode session. The agent decides what to say and speaks through
@@ -126,3 +136,14 @@ Metal GPU, and the rolling transcript lives in RAM only. TTS audio is streamed f
 to the player without writing a file; the file-based fallback deletes its temp directory
 after playback. The Discord token is read from the existing
 `~/.config/mcp/mcp_servers.json`, never copied into this repo.
+
+---
+
+## Sponsor
+
+<a href="https://elia.run/">Elia</a> is a hosted service built on OpenCode: same sessions,
+same tools, same voice path, with unlimited tokens, cloud or fully local. It is the setup
+this bridge is developed against.
+
+Live site: <https://discord-opencode-plugin.vercel.app> · npm:
+<https://www.npmjs.com/package/discord-opencode-live>

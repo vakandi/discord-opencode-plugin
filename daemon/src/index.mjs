@@ -77,7 +77,7 @@ async function main() {
 
   if (cfg.autoJoin && !args.has('--no-join')) {
     voice
-      .start(cfg.channel)
+      .start()
       .then(() => transcript.setMode('wake'))
       .catch((err) => error(`auto join: ${err.message}`));
   }

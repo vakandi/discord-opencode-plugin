@@ -1,7 +1,7 @@
 import Section from './Section';
 import styles from './Requirements.module.css';
 
-const REQUIREMENTS = [
+const REQUIREMENTS: Array<{ label: string; value: React.ReactNode }> = [
   { label: 'OS', value: 'macOS on Apple Silicon (Metal)' },
   { label: 'Node', value: 'Node 24 — the default node may be v20' },
   { label: 'Rust', value: 'cargo toolchain, for the ASR server' },
@@ -12,8 +12,28 @@ const REQUIREMENTS = [
   },
   {
     label: 'Model',
-    value:
-      'Parakeet Ultra GGUF already in the Handy cache: ~/.cache/huggingface/hub/models--handy-computer--parakeet-ultra-gguf/',
+    value: (
+      <>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          className={styles.modelLogo}
+          src="/handy.png"
+          alt="Handy"
+          width={16}
+          height={16}
+        />
+        Parakeet Ultra GGUF already in the{' '}
+        <a
+          className={styles.modelLink}
+          href="https://handy.computer"
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          Handy
+        </a>{' '}
+        cache: ~/.cache/huggingface/hub/models--handy-computer--parakeet-ultra-gguf/
+      </>
+    ),
   },
   {
     label: 'Token',

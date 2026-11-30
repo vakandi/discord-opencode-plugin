@@ -6,6 +6,7 @@ import Measurements from '@/components/Measurements';
 import Interface from '@/components/Interface';
 import QuickStart from '@/components/QuickStart';
 import Requirements from '@/components/Requirements';
+import PartnerBanner from '@/components/PartnerBanner';
 import SiteFooter from '@/components/SiteFooter';
 import styles from './page.module.css';
 
@@ -54,6 +55,8 @@ export default function Page() {
         </div>
       </div>
 
+      <PartnerBanner variant="strip" />
+
       <main id="main">
         <Hero />
         <div className="container">
@@ -64,6 +67,7 @@ export default function Page() {
           <Interface />
           <QuickStart />
           <Requirements />
+          <PartnerBanner variant="panel" />
         </div>
       </main>
 
