@@ -36,9 +36,10 @@ Full design and trade-offs: [PLAN.md](PLAN.md).
 - `/voice-wake` — join but only react to "Elia".
 - `/voice-status` — connection, mode, language, buffer.
 - `/voice-language fr|en|...` — set ASR + TTS language.
+- `/voice-team on|off [size]` — enable/disable team mode; size defaults to 2 (minimum 2).
 
 Agent tools: `voice_speak`, `voice_status`, `voice_join`, `voice_leave`, `voice_listen`,
-`voice_language`, `voice_context`.
+`voice_language`, `voice_team`, `voice_context`.
 
 ## Requirements
 
@@ -120,11 +121,13 @@ Daemon logs: `~/.opencode/discord-voice/daemon.log`.
 - Segmentation: `test/vad.test.mjs` feeds a synthetic utterance through the energy VAD and
   asserts at least one partial, exactly one final turn, speaker identity and channel.
 - Transcript: live/wake/off, stop phrases, speaker objects and partial events are unit-tested
-  (7 tests pass).
+  (21 tests pass, including the team-mode config/route test).
 - TTS: edge-tts streaming produces the first MP3 byte after 1.6-2.0 s for a short sentence,
   total 1.9-2.8 s. `voice_speak` starts playback on the first chunk.
 - Daemon HTTP: `/health`, token auth, `/status`, plugin autostart verified.
-- Plugin registration: 7 commands and 7 tools registered with a mock OpenCode context.
+- Plugin registration: 8 commands and 8 tools are registered in `plugin/src/index.ts`,
+  including `/voice-team` and `voice_team`; the installed copy transpiles with Bun and the
+  live session exposes the new `voice_team` tool.
 
 Still requires a live channel test: voice join, receive, real transcript injection,
 `voice_speak` playback, barge-in and multi-speaker attribution.

@@ -3,6 +3,8 @@
   "ownerId": "",
   "channel": "",
   "autoJoin": false,
+  "teamMode": true,
+  "teamSize": 2,
   "language": "fr",
   "wakeWords": ["elia", "elya", "ellia", "ilia"],
   "stopPhrases": ["stop elia", "merci elia", "c'est bon elia", "laisse tomber elia"],

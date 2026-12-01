@@ -10,7 +10,10 @@ speaker locally (Parakeet Ultra GGUF, Metal), injects wake-addressed turns into 
 session, and speaks **only** through `voice_speak`. Three processes: OpenCode plugin (Bun), Node
 24 daemon (gateway, VAD, TTS), Rust ASR server (Metal). The wake word is the agent's name, set at
 `/voice-start`/`voice_join` (Gilfoyle → "Gilfoyle" + ASR spellings like "Guilfoy"). The plugin
-registers the `discord-voice-session` skill.
+registers the `discord-voice-session` skill and, if the host has no skill with that name, an
+OpenCode port of `team-mode`. Team mode (`teamMode`/`teamSize`, default ON/2) makes the voice
+agent delegate medium/large work to subagents through a filesystem mailbox while the main
+session stays available for speech.
 
 ## STRUCTURE
 ```
@@ -40,6 +43,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 | Rolling buffer, wake word, turn aggregation, compaction, notes | `daemon/src/transcript.mjs` |
 | Dynamic wake word (agent name, variants, first-sound guard) | `daemon/src/transcript.mjs`, `daemon/src/http.mjs` (`/start`), `plugin/src/index.ts` (`start`) |
 | Agent voice protocol | `plugin/skills/discord-voice-session/SKILL.md` |
+| Team mode (ON/OFF, subagent protocol, mailbox) | `plugin/skills/team-mode/SKILL.md`, `daemon/src/http.mjs` (`/team`), `plugin/src/index.ts` (`teamProtocol`) |
 | ASR client, partial/final decode, Handy fallback | `daemon/src/asr.mjs` |
 | TTS synthesis/streaming | `daemon/src/tts.mjs`, `daemon/scripts/edge_stream.py` |
 | HTTP API + SSE, `/claim`, `?claim=1` | `daemon/src/http.mjs`, `plugin/src/index.ts` |
@@ -51,7 +55,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 ## CODE MAP
 | Symbol / unit | Type | Location | Role |
 |---|---|---|---|
-| `default { id, setup(ctx) }` | plugin object | `plugin/src/index.ts` | 7 commands + 7 tools + skill |
+| `default { id, setup(ctx) }` | plugin object | `plugin/src/index.ts` | 8 commands + 8 tools + 2 skills |
 | `Voice` | class | `daemon/src/voice.mjs` | gateway, join, per-user PCM, VAD, playback |
 | `Transcript` | class | `daemon/src/transcript.mjs` | live/wake/off, wake match, turn batching, notes |
 | `setWakeName` / `isWake` | methods | `daemon/src/transcript.mjs` | agent-name wake word, variants, first-sound guard |
@@ -104,7 +108,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 npm install
 npm run build:asr        # cargo release build -> asr-server/target/release/asr-server
 npm run daemon           # run daemon standalone
-npm test                 # node --test test/*.test.mjs (20 tests)
+npm test                 # node --test test/*.test.mjs (21 tests)
 ./sync.sh install        # copy plugin + register in opencode.json
 ./sync.sh check          # verify installed copy, repo.json, config entry
 ./sync.sh restart-daemon # stop daemon so next voice command starts fresh
@@ -142,5 +146,6 @@ details: `web/AGENTS.md`. The page carries a sponsored `elia.run` banner.
 - Live voice playback is verified (streaming TTS produced audible MP3; W confirmed). Barge-in
   defaults to `true` (`daemon/src/config.mjs:62`); the live machine config sets `false` because
   it was killing TTS. Re-enable only with an echo guard.
-- `npm test` covers transcript, VAD and channel resolution (20 tests at last run).
+- `npm test` covers transcript, VAD, channel resolution and the team-mode config/route
+  (21 tests at last run).
 - AGENTS.md hierarchy: root, `daemon/`, `plugin/`, `asr-server/`, `web/`; no CI (all manual).

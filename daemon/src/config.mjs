@@ -60,6 +60,11 @@ const DEFAULTS = {
   channel: '',
   autoJoin: false,
   bargeIn: true,
+  // Team mode: the voice agent keeps the main session free and delegates
+  // medium/large work to subagents that coordinate through a filesystem
+  // mailbox. Default is ON with the minimum viable team (doer + reviewer).
+  teamMode: true,
+  teamSize: 2,
   language: 'fr',
   wakeWords: ['elia', 'elya', 'ellia', 'ilia'],
   stopPhrases: ['stop elia', 'merci elia', "c'est bon elia", 'laisse tomber elia'],

@@ -12,7 +12,64 @@ const LOG_MAX_BYTES = Number(process.env.DISCORD_VOICE_LOG_MAX_BYTES || 5_000_00
 const LOG_KEEP_LINES = 4000;
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_PATH = path.join(PLUGIN_ROOT, 'skills', 'discord-voice-session', 'SKILL.md');
-const SKILL_HINT = 'Charge le skill `discord-voice-session` pour le protocole de session vocale longue.';
+const TEAM_SKILL_PATH = path.join(PLUGIN_ROOT, 'skills', 'team-mode', 'SKILL.md');
+const BASE_SKILL_HINT = 'Charge le skill `discord-voice-session` pour le protocole de session vocale longue.';
+
+function skillHint(team: any): string {
+  return team?.enabled
+    ? `${BASE_SKILL_HINT} Mode équipe actif : charge aussi \`team-mode\` et applique son protocole.`
+    : BASE_SKILL_HINT;
+}
+
+// This block is injected at every /voice-start, /voice-wake and voice_join.
+// It is deliberately explicit: the global team-mode skill is written for
+// Devin (run_subagent), while this plugin runs in OpenCode (subagent).
+function teamProtocol(team: any): string {
+  if (!team?.enabled) {
+    return 'MODE ÉQUIPE: OFF. Tu travailles seul, sans subagent.';
+  }
+  const size = Math.max(2, Number(team.size) || 2);
+  return [
+    `MODE ÉQUIPE: ON — ${size} subagents (minimum 2).`,
+    'Tu es le lead. Utilise le skill `team-mode` pour le protocole complet ; dans OpenCode, spawn avec l’outil `subagent` (background=true), pas `run_subagent`.',
+    'La session principale reste disponible pour la voix : réponds vite aux demandes simples ; délègue tout travail moyen/gros à l’inbox d’un subagent libre, ou empile sur un agent occupé.',
+    'Crée `.team-mode/teams/voice-<session>/` avec `TEAM.md`, `tasks.md`, `inbox/`, `status/`.',
+    'Chaque subagent documente chaque étape dans `status/<nom>.md` et `inbox/lead.md`, et vérifie `inbox/<nom>.md` + `inbox/all.md` à chaque checkpoint.',
+    'Standby: une seule commande shell par cycle — `sleep 20; tail -n 12 inbox/<nom>.md; tail -n 12 inbox/all.md`. Rien → re-sleep. Message → répondre, mettre à jour le status, puis re-sleep. Pas de long raisonnement entre deux cycles vides.',
+    'Toi, lead : lis `status/*.md` et `inbox/lead.md` avant de répondre sur l’avancement ; le dossier équipe est ta source.',
+    'Ne bloque jamais la voix : les réponses vocales passent avant le travail long.',
+  ].join('\n');
+}
+
+// A daemon started before team mode existed does not return `team`. Read the
+// config file instead so the plugin never reports OFF by accident: the default
+// is ON with the minimum viable team (2).
+function teamFromConfig(): { enabled: boolean; size: number } {
+  try {
+    const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) as {
+      teamMode?: unknown;
+      teamSize?: unknown;
+    };
+    return {
+      enabled: config.teamMode !== false,
+      size: Math.max(2, Number(config.teamSize) || 2),
+    };
+  } catch {
+    return { enabled: true, size: 2 };
+  }
+}
+
+// /voice-team accepts: on, off, on 4, 6, size 6, status. It returns null
+// when the argument is not a team setting, so the command can show status.
+function parseTeamArg(raw: string): { enabled?: boolean; size?: number } | null {
+  const text = String(raw || '').trim().toLowerCase();
+  if (!text || text === 'status') return null;
+  if (/^(off|false|disable|0)\b/.test(text)) return { enabled: false };
+  const sizeMatch = text.match(/\b(\d{1,3})\b/);
+  if (sizeMatch) return { enabled: true, size: Number(sizeMatch[1]) };
+  if (/^(on|true|enable|size)\b/.test(text)) return { enabled: true };
+  return null;
+}
 
 // The daemon follows the owner across every mutual guild. The ID is never
 // hardcoded: it comes from DISCORD_VOICE_OWNER_ID or the config file, and an
@@ -216,7 +273,9 @@ export default {
 
     const status = async () => {
       const runtime = await ensureDaemon();
-      return call(runtime, '/status');
+      const result = await call(runtime, '/status');
+      if (!result.team) result.team = teamFromConfig();
+      return result;
     };
 
     // OpenCode loads the plugin once per request, so a fresh instance starts
@@ -254,6 +313,10 @@ export default {
           method: 'POST',
           body: { channel, mode, sessionID: pinnedSession, agent: agent || undefined },
         });
+        // A daemon started before the team-mode route existed does not return
+        // `team`. Fall back to the config file (or the ON/2 default) so the
+        // start prompt never tells the agent team mode is OFF by accident.
+        if (!result?.team) result.team = teamFromConfig();
         log(
           'started',
           result?.voice?.channelName || 'voice',
@@ -262,6 +325,8 @@ export default {
           result?.owner || 'none',
           'agent',
           result?.transcript?.wakeName || agent || 'none',
+          'team',
+          result?.team?.enabled ? `on/${result?.team?.size || 2}` : 'off',
         );
         return result;
       } catch (error) {
@@ -325,6 +390,7 @@ export default {
           '- Réponds à la dernière réplique avec l’outil voice_speak.',
           '- Sois brève, naturelle, et parle français.',
           '- N’écris pas de réponse en texte seul.',
+          '- Mode équipe (si actif) : délègue le travail moyen/gros ; garde la session libre pour la voix.',
         ];
       } else {
         body = [
@@ -450,9 +516,10 @@ export default {
         const channel = commandArg(input);
         const result = await start(input.sessionID, channel, 'live', input.agent);
         const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${SKILL_HINT}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -461,7 +528,7 @@ export default {
         await stop();
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: '[Système] Session vocale Discord terminée. Ne parle plus dans le vocal.',
+          text: '[Système] Session vocale Discord terminée. Ne parle plus dans le vocal. Si des subagents tournent encore, laisse-les finir et récupère leurs rapports dans le dossier équipe avant de conclure.',
           delivery: 'steer',
         });
       });
@@ -495,13 +562,40 @@ export default {
         });
       });
 
+      add('voice-team', 'Enable/disable team mode and set the subagent count (default 2, minimum 2)', async (input) => {
+        const raw = String(input?.prompt?.text ?? '').trim();
+        // Same guard as commandArg: a replayed long prompt must not be parsed
+        // as a team size. Only a short single-line argument is a setting.
+        const arg = raw && !raw.includes('\n') && raw.length <= 40 ? raw : '';
+        const runtime = await ensureDaemon();
+        const patch = parseTeamArg(arg);
+        if (!patch) {
+          const result = await call(runtime, '/status');
+          const team = result?.team || teamFromConfig();
+          await ctx.session.prompt({
+            sessionID: input.sessionID,
+            text: `[Système] Mode équipe: ${team.enabled ? 'ON' : 'OFF'} — ${team.size} subagents. Utilise /voice-team on|off [taille] pour changer.`,
+            delivery: 'steer',
+          });
+          return;
+        }
+        const result = await call(runtime, '/team', { method: 'POST', body: patch });
+        const team = result.team;
+        await ctx.session.prompt({
+          sessionID: input.sessionID,
+          text: `[Système] Mode équipe ${team.enabled ? 'ON' : 'OFF'} — ${team.size} subagents.\n${teamProtocol(team)}`,
+          delivery: 'steer',
+        });
+      });
+
       add('voice-wake', 'Join Discord voice but only react to the wake word', async (input) => {
         const channel = commandArg(input);
         const result = await start(input.sessionID, channel, 'wake', input.agent);
         const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${SKILL_HINT}`,
+          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -510,9 +604,10 @@ export default {
         const channel = commandArg(input);
         const result = await start(input.sessionID, channel, 'live', input.agent);
         const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${SKILL_HINT}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -521,16 +616,16 @@ export default {
         await stop();
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: '[Système] Session vocale Discord terminée.',
+          text: '[Système] Session vocale Discord terminée. Si des subagents tournent encore, laisse-les finir et récupère leurs rapports dans le dossier équipe avant de conclure.',
           delivery: 'steer',
         });
       });
     });
 
-    // Register the voice-session skill from the plugin itself. The skill file
-    // ships inside plugin/skills and is copied by sync.sh; registering it here
-    // means every install gets the protocol without touching the user's
-    // global skills directory.
+    // Register the plugin's skills. The voice-session skill is always
+    // registered. The team-mode skill is registered only if the host does not
+    // already expose a skill with that name (match by id or name), because a
+    // global team-mode may already be loaded by the user.
     if (typeof ctx.skill?.transform === 'function') {
       try {
         const raw = fs.readFileSync(SKILL_PATH, 'utf8');
@@ -547,11 +642,39 @@ export default {
           });
         });
         log('skill registered: discord-voice-session');
+
+        if (fs.existsSync(TEAM_SKILL_PATH)) {
+          const teamRaw = fs.readFileSync(TEAM_SKILL_PATH, 'utf8');
+          const teamContent = teamRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+          await ctx.skill.transform((editor: any) => {
+            const listed = typeof editor.list === 'function' ? Array.from(editor.list() as any) : [];
+            const alreadyListed = listed.some(
+              (skill: any) => skill?.name === 'team-mode' || skill?.id === 'team-mode',
+            );
+            const alreadyById = typeof editor.get === 'function' && Boolean(editor.get('team-mode'));
+            if (alreadyListed || alreadyById) {
+              log('skill already present: team-mode (plugin copy skipped)');
+              return;
+            }
+            editor.add({
+              id: 'team-mode',
+              name: 'team-mode',
+              description:
+                'Team orchestration for OpenCode voice sessions: spawn subagents with the `subagent` tool, coordinate through a filesystem mailbox, keep the main session available, and make members document and check their inbox regularly. Default 2, minimum 2.',
+              autoinvoke: true,
+              path: TEAM_SKILL_PATH,
+              content: teamContent,
+            });
+            log('skill registered: team-mode (plugin copy)');
+          });
+        } else {
+          log('team-mode skill file missing; plugin copy not registered');
+        }
       } catch (error) {
         log('skill registration failed', (error as Error).message);
       }
     } else {
-      log('ctx.skill unavailable; discord-voice-session not registered');
+      log('ctx.skill unavailable; plugin skills not registered');
     }
 
     await ctx.tool.transform((editor) => {
@@ -624,7 +747,7 @@ export default {
       editor.add({
         name: 'voice_join',
         description:
-          'Join the Discord voice channel and start listening. Omit channel to follow W into his current voice room. mode=live sends every turn, mode=wake waits for the wake word.',
+          'Join the Discord voice channel and start listening. Omit channel to follow W into his current voice room. Both modes are wake-gated: every turn is buffered as context, only a wake-addressed turn is injected. The result includes `team` and a `hint` with the team protocol.',
         input: {
           type: 'object',
           properties: {
@@ -647,7 +770,11 @@ export default {
               input.mode === 'wake' ? 'wake' : 'live',
               context?.agent,
             );
-            return textResult(JSON.stringify(result, null, 2), result);
+            const payload = {
+              ...result,
+              hint: `${skillHint(result?.team)}\n${teamProtocol(result?.team)}`,
+            };
+            return textResult(JSON.stringify(payload, null, 2), payload);
           } catch (error) {
             return textResult(`Voice join failed: ${(error as Error).message}`);
           }
@@ -704,6 +831,38 @@ export default {
             return textResult(JSON.stringify(result, null, 2), result);
           } catch (error) {
             return textResult(`Voice language failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_team',
+        description:
+          'Read or change team mode for the voice session. `enabled` turns team mode on/off; `size` sets the number of subagents (default 2, minimum 2; 4 or 6 for bigger teams).',
+        input: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean', description: 'Turn team mode on or off' },
+            size: { type: 'number', description: 'Number of subagents, minimum 2' },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          try {
+            const runtime = await ensureDaemon();
+            if (input.enabled === undefined && input.size === undefined) {
+              const result = await call(runtime, '/status');
+              const team = result?.team || teamFromConfig();
+              return textResult(`${JSON.stringify(team, null, 2)}\n${teamProtocol(team)}`, team);
+            }
+            const body: any = {};
+            if (typeof input.enabled === 'boolean') body.enabled = input.enabled;
+            if (input.size !== undefined) body.size = Number(input.size);
+            const result = await call(runtime, '/team', { method: 'POST', body });
+            const team = result.team;
+            return textResult(`${JSON.stringify(team, null, 2)}\n${teamProtocol(team)}`, team);
+          } catch (error) {
+            return textResult(`Voice team failed: ${(error as Error).message}`);
           }
         },
       });

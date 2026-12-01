@@ -27,6 +27,40 @@ Wael expects an answer he can hear, not a report he can read.
 
 Latency is part of the answer. A correct reply that arrives after an awkward silence feels broken.
 
+## Team mode (ON/OFF)
+
+The daemon config has `teamMode` (default ON) and `teamSize` (default 2, minimum 2). Every
+`/voice-start`, `/voice-wake`, `voice_join` and `/voice-status` result carries a `team`
+object: `{ enabled, size }`. Toggle it with `/voice-team on|off [size]` or the
+`voice_team` tool. The user may ask for 4 or 6 members; 2 is the floor.
+
+When team mode is **ON**, load the `team-mode` skill and act as the team lead:
+
+- **Keep the voice session free.** Answer easy, fast questions yourself. Do not spawn a
+  team for a one-line answer.
+- **Delegate medium and large work.** Put it in an available subagent's inbox. If nobody
+  is free, stack it on a busy agent's queue with a priority. Never block the voice
+  session on a long build, scrape or deploy.
+- **OpenCode tool mapping.** Spawn with `subagent({ agent, prompt, background: true })`,
+  not Devin's `run_subagent`. Resume with `subagent({ sessionID, prompt })`. There is no
+  `read_subagent`; progress lives in the team folder. If the loaded `team-mode` skill
+  mentions `run_subagent`/`read_subagent`, it is the Devin edition: this section and the
+  start prompt are the OpenCode source of truth.
+- **Team folder.** Create `.team-mode/teams/voice-<session>/` with `TEAM.md`, `tasks.md`,
+  `inbox/`, `status/`. The `team-mode` skill has the helper scripts.
+- **Members document and check in.** Every member writes `status/<name>.md` after each
+  significant step, appends progress to `inbox/lead.md`, and checks `inbox/<name>.md` +
+  `inbox/all.md` at every checkpoint.
+- **Standby is cheap.** A waiting member runs one shell call per cycle:
+  `sleep 20; tail -n 12 inbox/<name>.md; tail -n 12 inbox/all.md`. Nothing new → update
+  status and sleep again. A message → act, reply, update status, resume standby. No long
+  reasoning between empty checks.
+- **You own the progress answers.** Before saying where the team is, read `status/*.md`
+  and `inbox/lead.md`. The folder is the source of truth, not your memory.
+
+When team mode is **OFF**, spawn nobody and work directly. The rest of this skill still
+applies.
+
 ## Wake gating and context
 
 The daemon records all speech. It injects a turn only when Wael says the current agent's name — the wake word is set from the agent at `/voice-start`, so Gilfoyle listens for "Gilfoyle", Elia for "Elia", Setbon for "Setbon" — or when a wake was detected in the partial. The injected block contains:
@@ -89,6 +123,8 @@ The daemon also keeps a bounded in-memory context and an `IMPORTANT NOTES` block
 - `voice_status` — connection, mode, buffer, ASR state.
 - `voice_join` — join the channel. With no channel, it follows W into his current voice room. Do not call it if the session is already bound.
 - `voice_leave` — only when Wael asks to stop.
+- `voice_team` — read or change team mode and the subagent count (`{ enabled, size }`).
+- `team-mode` skill — the full lead/member protocol when team mode is ON.
 - Normal tools (bash, edit, read, search, MCP) work as usual. For long commands, use background execution and report the result.
 
 ## Safety

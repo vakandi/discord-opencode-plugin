@@ -20,14 +20,17 @@ pure ESM (`.mjs`), no TypeScript.
 - Public: `GET /health` (pid/uptime/asr state — singleton probe).
 - Token-gated (`x-token` or `Authorization: Bearer`, timing-safe): `GET /status`,
   `GET /transcript`, `GET /events` (SSE; `?claim=1` marks a claim-capable subscriber),
-  `POST /start`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/speak`.
+  `POST /start`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/team`, `/speak`.
   1 MB body cap. Errors `{"ok":false,"error"}`.
 - `/start` sets `owner = sessionID`, mode `live|wake`, and (if `agent` is present)
-  `transcript.setWakeName(agent)`; `/mode off` leaves voice.
+  `transcript.setWakeName(agent)`; `/mode off` leaves voice. It reloads `teamMode`/`teamSize`
+  from the config and returns `team: {enabled,size}`.
+- `/status` returns the same `team` object. `/team` accepts `{enabled?: boolean, size?: number}`,
+  floors `size` at 2, caps it at 12, persists via `saveConfig`, and updates the live cfg.
+  `/language` persists to the user config via `saveConfig`.
 - `/start` with no `channel` passes `undefined` on purpose: `Voice.resolveTarget` follows W into
   his current voice room in any mutual guild, then falls back to the configured/occupied channel.
   An explicit channel is searched across all mutual guilds (configured guild first).
-- `/language` persists to the user config via `saveConfig`.
 
 ## WAKE WORD
 - `/start` passes `body.agent` to `Transcript.setWakeName()`; the wake word is the agent's
@@ -78,6 +81,7 @@ pure ESM (`.mjs`), no TypeScript.
 ## CONFIG
 - Real config: `~/.config/opencode/discord-voice.json` (deep-merged over `DEFAULTS`;
   **arrays replaced, not merged**). `saveConfig` writes the full merged object mode `0600`.
+  `teamMode` defaults to `true`, `teamSize` to `2` (minimum 2, cap 12).
 - Runtime: `~/.opencode/discord-voice/runtime.json` (dir 0700, file 0600) with
   `{pid, port, token, asrToken, modelPath, startedAt, version}`; deleted on shutdown.
   Ports: `DISCORD_VOICE_PORT` 8789, `DISCORD_VOICE_ASR_PORT` 8790.

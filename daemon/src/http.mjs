@@ -137,8 +137,38 @@ export class HttpApi {
         voice: this.voice.status(),
         transcript: this.transcript.status(),
         language: this.cfg.language,
+        team: { enabled: this.cfg.teamMode, size: this.cfg.teamSize },
         asr: { mode: this.asr.mode, lastError: this.asr.lastError },
         recent: this.transcript.recent(20),
+      });
+    }
+
+    // Team mode is persisted in the same config as the language: the plugin
+    // and the daemon must agree after a restart, so /team writes the file and
+    // updates the live cfg. Size is floored at 2 (the minimum viable team)
+    // and capped at 12 to keep a voice session from spawning an army.
+    if (url.pathname === '/team' && method === 'POST') {
+      const body = await readBody(req);
+      const patch = {};
+      if (typeof body.enabled === 'boolean') patch.teamMode = body.enabled;
+      if (body.size !== undefined) {
+        const size = Number(body.size);
+        if (!Number.isFinite(size)) {
+          return send(res, 400, { ok: false, error: 'size must be a number' });
+        }
+        // 2 is the minimum viable team; 12 is a sanity cap for a voice run.
+        patch.teamSize = Math.min(12, Math.max(2, Math.floor(size)));
+      }
+      if (!Object.keys(patch).length) {
+        return send(res, 400, { ok: false, error: 'enabled or size required' });
+      }
+      const next = saveConfig(patch);
+      this.cfg.teamMode = next.teamMode;
+      this.cfg.teamSize = next.teamSize;
+      log(`team mode=${next.teamMode} size=${next.teamSize}`);
+      return send(res, 200, {
+        ok: true,
+        team: { enabled: next.teamMode, size: next.teamSize },
       });
     }
 
@@ -150,6 +180,9 @@ export class HttpApi {
       // across every mutual guild before falling back to this configured one.
       const live = loadConfig();
       if (live.channel) this.cfg.channel = live.channel;
+      // Pick up /voice-team changes without a daemon restart.
+      this.cfg.teamMode = live.teamMode;
+      this.cfg.teamSize = live.teamSize;
       const channel = body.channel || undefined;
       const mode = body.mode === 'wake' ? 'wake' : 'live';
       const sessionID = body.sessionID ? String(body.sessionID) : null;
@@ -167,6 +200,7 @@ export class HttpApi {
         owner: this.transcript.owner,
         transcript: this.transcript.status(),
         voice: this.voice.status(),
+        team: { enabled: this.cfg.teamMode, size: this.cfg.teamSize },
       });
     }
 
