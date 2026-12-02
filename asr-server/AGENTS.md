@@ -36,7 +36,8 @@ asr-server --model <path.gguf> [--port 8790] [--language fr] [--token ... | ASR_
   Rate is assumed 16 kHz. Trust the code.
 - `sync.sh` ships the plugin only; it does **not** build or copy the ASR binary. Run
   `npm run build:asr` in this repo on every machine.
-- Handy CLI fallback (daemon-side) reloads the model per call (~0.6 s overhead).
+- No daemon-side fallback: if the binary or model is missing, transcription is off (`mode=none`)
+  and the daemon log names the fix (`npm run build:asr`).
 - Query parser is hand-rolled `urldecode` (main.rs:92); non-ASCII values break.
 
 ## BUILD

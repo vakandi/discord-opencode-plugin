@@ -75,9 +75,8 @@ Discord voice ──opus──> daemon (Node 24)
 - Qwen3-ASR 1.7B Q8_0 was tested through the same server and the same French benchmark:
   same words, but 8.3 s for 26.4 s against Parakeet's 1-3 s. It is kept on disk as an
   offline/high-accuracy option, not as the realtime default.
-- Fallback: `/Applications/Handy.app/Contents/MacOS/handy --transcribe-file ... --json`
-  (works, but reloads the model on every call, roughly 0.6 s of load plus the decode). Used
-  only if the Rust server is not built or has died.
+- Fallback: **none**. If the Rust server is not built or has died, transcription is disabled
+  with a loud error; the daemon never launches an external app.
 - Input contract: raw `s16le` PCM, mono, 16 kHz, `X-Sample-Rate: 16000`.
 - Language hint from config (`fr` by default); Parakeet Ultra supports 25 European languages.
 - No audio ever leaves the machine.
@@ -176,7 +175,7 @@ the daemon directly. Daemon routes remain available for tools and tests.
 - `partialEveryMs` — 800
 - `partialWindowMs` — 2500
 - `partialMinAudioMs` — 1200
-- `asr` — `{ url, model, handyModel, fallbackHandy }`
+- `asr` — `{ url, model }`
 - `tts` — `{ voice, tone }`
 - `allowUsers` — optional user-id allowlist
 
@@ -191,7 +190,7 @@ daemon/            Node 24 voice daemon
   src/index.mjs    entrypoint / lifecycle / runtime token
   src/voice.mjs    gateway, voice join, receive, segmentation, playback
   src/transcript.mjs rolling buffer + wake + turn aggregation
-  src/asr.mjs      asr-server client / Handy fallback
+  src/asr.mjs      asr-server client (no external fallback)
   src/tts.mjs      edge-tts synthesis (file + streaming modes)
   scripts/edge_stream.py  edge-tts -> MP3 chunks on stdout for live playback
   src/http.mjs     API + SSE
@@ -300,7 +299,8 @@ during speech, and the final turn stays well under two seconds.
 - **Bun + native voice modules** — avoided by the sidecar daemon.
 - **DAVE protocol** — `@discordjs/voice` 0.19.2 + `@snazzah/davey` already proven; Node 24.
 - **Opus decoder availability** — install `@discordjs/opus` (prebuilt) with `opusscript` fallback.
-- **Model load cost** — persistent Rust server loads once; Handy fallback only for recovery.
+- **Model load cost** — persistent Rust server loads once; if it fails, transcription is
+  disabled with a loud error instead of spawning another app.
 - **Partial/final contention** — one ASR session behind a mutex; partials are capped to a
   2.5 s tail and skipped during silence, so a final waits at most about one second.
 - **GPU memory** — Parakeet and the tested Qwen3-ASR each fit on the 12 GB unified GPU, but

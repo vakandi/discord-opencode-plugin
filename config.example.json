@@ -20,9 +20,7 @@
   "allowUsers": [],
   "asr": {
     "url": "http://127.0.0.1:8790",
-    "model": "",
-    "handyModel": "handy-computer/parakeet-ultra-gguf/parakeet-ultra-Q8_0.gguf",
-    "fallbackHandy": true
+    "model": ""
   },
   "tts": {
     "voice": "elia",

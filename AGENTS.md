@@ -44,7 +44,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 | Dynamic wake word (agent name, variants, first-sound guard) | `daemon/src/transcript.mjs`, `daemon/src/http.mjs` (`/start`), `plugin/src/index.ts` (`start`) |
 | Agent voice protocol | `plugin/skills/discord-voice-session/SKILL.md` |
 | Team mode (ON/OFF, subagent protocol, mailbox) | `plugin/skills/team-mode/SKILL.md`, `daemon/src/http.mjs` (`/team`), `plugin/src/index.ts` (`teamProtocol`) |
-| ASR client, partial/final decode, Handy fallback | `daemon/src/asr.mjs` |
+| ASR client, partial/final decode (no external fallback) | `daemon/src/asr.mjs` |
 | TTS synthesis/streaming | `daemon/src/tts.mjs`, `daemon/scripts/edge_stream.py` |
 | HTTP API + SSE, `/claim`, `?claim=1` | `daemon/src/http.mjs`, `plugin/src/index.ts` |
 | Config defaults, tokens, Parakeet model resolution | `daemon/src/config.mjs` |
@@ -59,7 +59,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 | `Voice` | class | `daemon/src/voice.mjs` | gateway, join, per-user PCM, VAD, playback |
 | `Transcript` | class | `daemon/src/transcript.mjs` | live/wake/off, wake match, turn batching, notes |
 | `setWakeName` / `isWake` | methods | `daemon/src/transcript.mjs` | agent-name wake word, variants, first-sound guard |
-| `Asr` | class | `daemon/src/asr.mjs` | spawns/health-checks asr-server, Handy fallback |
+| `Asr` | class | `daemon/src/asr.mjs` | spawns/health-checks asr-server; no external fallback |
 | `HttpApi` | class | `daemon/src/http.mjs` | localhost API, token auth, SSE `/events`, `/claim` |
 | `recoverOwner` / `claim` | functions | `plugin/src/index.ts` | owner recovery + cross-instance arbitration |
 

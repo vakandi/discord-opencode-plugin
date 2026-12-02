@@ -135,7 +135,7 @@ The normal rules still apply. No external send, deploy, DNS change, deletion, pu
 
 - **`voice_speak` returns "idle, 0s" but you hear nothing.** The duration field is null for streaming, so `0s` is not proof. Check `voice_status` and the daemon log. If the log shows `barge-in by ...`, the TTS was cut off; ask Wael to stay silent for the test.
 - **No audio at all.** Check that the bot is not server-muted, that the voice connection is ready, and that the channel is the one Wael is in.
-- **Transcript stops.** Check `voice_status.asr.mode` and the daemon log. If ASR is in `handy` fallback, it is slower; say so.
+- **Transcript stops.** Check `voice_status.asr.mode` and the daemon log. If the mode is `none`, the local ASR server is not built or not running: transcription is off, no fallback exists — tell Wael to run `npm run build:asr` and restart the daemon.
 - **The wake turn arrives with old context.** That is the design: the context covers everything since the last address, capped. Use the notes file for older facts.
 - **The agent starts answering chatter.** Do not. Only the injected wake turn is a request.
 

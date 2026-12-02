@@ -85,8 +85,6 @@ const DEFAULTS = {
   asr: {
     url: `http://127.0.0.1:${ASR_PORT}`,
     model: '',
-    handyModel: 'handy-computer/parakeet-ultra-gguf/parakeet-ultra-Q8_0.gguf',
-    fallbackHandy: true,
   },
   tts: { voice: 'elia', tone: 'friendly' },
 };

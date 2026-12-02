@@ -1,32 +1,11 @@
-import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { log, error } from './log.mjs';
 
-const execFileAsync = promisify(execFile);
-const HANDY_BIN = '/Applications/Handy.app/Contents/MacOS/handy';
 const ASR_BIN = fileURLToPath(new URL('../../asr-server/target/release/asr-server', import.meta.url));
-
-function wavHeader(dataBytes, sampleRate = 16000, channels = 1, bits = 16) {
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + dataBytes, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE((sampleRate * channels * bits) / 8, 28);
-  header.writeUInt16LE((channels * bits) / 8, 32);
-  header.writeUInt16LE(bits, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(dataBytes, 40);
-  return header;
-}
 
 export class Asr {
   constructor(cfg, runtime) {
@@ -34,10 +13,11 @@ export class Asr {
     this.url = cfg.asr.url;
     this.token = runtime.asrToken;
     this.modelPath = runtime.modelPath;
-    this.mode = runtime.modelPath ? 'server' : 'handy';
+    this.mode = runtime.modelPath ? 'server' : 'none';
     this.child = null;
+    this.starting = null;
+    this.retryAt = 0;
     this.lastError = null;
-    this.warnedLanguage = false;
   }
 
   async health() {
@@ -60,27 +40,43 @@ export class Asr {
       log(`asr already up: backend=${existing.backend} device=${existing.device}`);
       return existing;
     }
+    if (this.starting) return this.starting;
+    if (Date.now() < this.retryAt) {
+      this.mode = 'none';
+      return null;
+    }
     if (!this.modelPath || !fs.existsSync(this.modelPath)) {
-      log('asr model not found, falling back to Handy headless');
-      this.mode = 'handy';
+      error(`asr model not found at ${this.modelPath}; build/download it, there is no external fallback`);
+      this.mode = 'none';
+      this.retryAt = Date.now() + 60_000;
       return null;
     }
     if (!fs.existsSync(ASR_BIN)) {
-      log(`asr-server binary missing at ${ASR_BIN}, falling back to Handy headless`);
-      this.mode = 'handy';
+      error(`asr-server binary missing at ${ASR_BIN}; run npm run build:asr`);
+      this.mode = 'none';
+      this.retryAt = Date.now() + 60_000;
       return null;
     }
 
+    this.starting = this.start().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  async start() {
     const logPath = path.join(os.tmpdir(), 'discord-voice-asr.log');
     const fd = fs.openSync(logPath, 'a');
-    this.child = spawn(
+    const child = spawn(
       ASR_BIN,
       ['--model', this.modelPath, '--port', String(new URL(this.url).port || 8790), '--language', this.cfg.language, '--token', this.token],
       { stdio: ['ignore', fd, fd] },
     );
-    this.child.on('exit', (code) => {
+    fs.closeSync(fd);
+    this.child = child;
+    child.on('exit', (code) => {
       if (code !== 0 && code !== null) error(`asr-server exited with ${code}`);
-      this.child = null;
+      if (this.child === child) this.child = null;
     });
 
     const deadline = Date.now() + 45_000;
@@ -89,67 +85,49 @@ export class Asr {
       const health = await this.health();
       if (health?.ok) {
         this.mode = 'server';
-        log(`asr-server ready: backend=${health.backend} device=${JSON.parse(JSON.stringify(health.device))?.description || ''}`);
+        this.retryAt = 0;
+        log(`asr-server ready: backend=${health.backend} device=${health.device || ''}`);
         return health;
       }
-      if (!this.child) break;
+      if (this.child !== child) break;
     }
 
-    this.mode = 'handy';
-    error('asr-server did not become ready; using Handy headless fallback');
+    this.mode = 'none';
+    this.retryAt = Date.now() + 60_000;
+    error('asr-server did not become ready; transcription disabled until it responds');
     return null;
   }
 
   async transcribe(pcm, language, { timeoutMs = 15_000 } = {}) {
-    if (this.mode === 'server') {
-      try {
-        const res = await fetch(`${this.url}/transcribe?language=${encodeURIComponent(language)}`, {
-          method: 'POST',
-          headers: {
-            'X-Token': this.token,
-            'Content-Type': 'application/octet-stream',
-          },
-          body: pcm,
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        const body = await res.json();
-        if (body.ok) return { text: body.text, ms: body.ms, engine: 'transcribe-cpp' };
-        this.lastError = body.error;
-        error(`asr-server error: ${body.error}`);
-      } catch (err) {
-        this.lastError = err.message;
-        error(`asr-server request failed: ${err.message}`);
-      }
+    if (this.mode !== 'server') {
+      // Never block an utterance on a 45 s startup poll: kick a start, drop this chunk.
+      if (!this.starting && Date.now() >= this.retryAt) this.ensure().catch(() => {});
+      return { text: '', ms: 0, engine: 'none' };
     }
 
-    if (!this.cfg.asr.fallbackHandy) return { text: '', ms: 0, engine: 'none' };
-    return this.transcribeHandy(pcm, language);
-  }
-
-  async transcribeHandy(pcm, language) {
-    if (language !== 'fr' && !this.warnedLanguage) {
-      this.warnedLanguage = true;
-      log('Handy fallback uses its persisted language (fr); non-fr hints are ignored');
-    }
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'discord-voice-'));
-    const wav = path.join(dir, 'chunk.wav');
-    fs.writeFileSync(wav, Buffer.concat([wavHeader(pcm.length), pcm]));
-    const started = Date.now();
     try {
-      const { stdout } = await execFileAsync(
-        HANDY_BIN,
-        ['--transcribe-file', wav, '--json', '--model', this.cfg.asr.handyModel],
-        { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 },
-      );
-      const line = stdout.trim().split('\n').filter(Boolean).pop();
-      const parsed = JSON.parse(line);
-      return { text: parsed.text || '', ms: Date.now() - started, engine: 'handy' };
+      const res = await fetch(`${this.url}/transcribe?language=${encodeURIComponent(language)}`, {
+        method: 'POST',
+        headers: {
+          'X-Token': this.token,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: pcm,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const body = await res.json();
+      if (body.ok) return { text: body.text, ms: body.ms, engine: 'transcribe-cpp' };
+      this.lastError = body.error;
+      error(`asr-server error: ${body.error}`);
     } catch (err) {
       this.lastError = err.message;
-      error(`Handy fallback failed: ${err.message}`);
-      return { text: '', ms: Date.now() - started, engine: 'handy' };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (err.name !== 'TimeoutError' && err.name !== 'AbortError') {
+        this.mode = 'none';
+        this.retryAt = Date.now() + 5_000;
+      }
+      error(`asr-server request failed: ${err.message}`);
     }
+
+    return { text: '', ms: 0, engine: 'none' };
   }
 }

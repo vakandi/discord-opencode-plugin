@@ -53,7 +53,7 @@ async function main() {
     startedAt: Date.now(),
     version: 1,
   };
-  log(`starting daemon pid=${runtime.pid} port=${runtime.port} model=${modelPath || 'handy-fallback'}`);
+  log(`starting daemon pid=${runtime.pid} port=${runtime.port} model=${modelPath || 'none'}`);
 
   const asr = new Asr(cfg, runtime);
   const tts = new Tts(cfg);
@@ -71,7 +71,7 @@ async function main() {
     .ensure()
     .then((health) => {
       if (health) log(`asr ready via ${asr.mode}`);
-      else log(`asr fallback mode: ${asr.mode}`);
+      else log(`asr mode: ${asr.mode}`);
     })
     .catch((err) => error(`asr startup: ${err.message}`));
 

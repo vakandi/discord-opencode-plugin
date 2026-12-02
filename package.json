@@ -1,6 +1,6 @@
 {
   "name": "discord-opencode-live",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Discord voice bridge for OpenCode: local GPU transcription, wake word, and a single voice_speak TTS path",
   "keywords": [
     "opencode",

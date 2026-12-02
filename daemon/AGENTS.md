@@ -10,7 +10,7 @@ pure ESM (`.mjs`), no TypeScript.
 | `src/index.mjs` | `main()` | entrypoint, singleton guard, runtime token, signal handling |
 | `src/voice.mjs` | `Voice` | join, multi-guild target resolution, permissions, receive, VAD, playback |
 | `src/transcript.mjs` | `Transcript extends EventEmitter` | live/wake/off, wake match, turn batching, bounded buffer + notes |
-| `src/asr.mjs` | `Asr` | spawn/health-check asr-server, `/transcribe`, Handy fallback |
+| `src/asr.mjs` | `Asr` | spawn/health-check asr-server, `/transcribe` (no external fallback) |
 | `src/tts.mjs` | `Tts` | edge-tts streaming + file synth, voice/tone resolution |
 | `src/http.mjs` | `HttpApi` | routes, token auth, SSE `/events` |
 | `src/config.mjs` | — | defaults, deep-merge, tokens, runtime.json, Parakeet model lookup |
@@ -67,9 +67,10 @@ pure ESM (`.mjs`), no TypeScript.
 
 ## ASR CLIENT
 - Synchronous `POST {asr.url}/transcribe?language=` with raw s16le 16 kHz, `X-Token`.
-- `ensure()` spawns `asr-server/target/release/asr-server` and polls health 45 s; failure
-  degrades to Handy CLI (`/Applications/Handy.app/...`, reloads model per call, ~0.6 s).
-  `Asr.mode` is `server` or `handy`; Handy ignores non-`fr` language (warn once).
+- `ensure()` spawns `asr-server/target/release/asr-server` and polls health 45 s. There is **no
+  external ASR fallback**: if the binary or model is missing, `Asr.mode` is `none`, transcription
+  returns empty text, and the error names the fix (`npm run build:asr`). Never launch the Handy
+  GUI app as a transcribe backend — doing so opened the app on every utterance.
 
 ## TTS
 - Streaming path: `python3 daemon/scripts/edge_stream.py` (text via **stdin**) → mp3 on stdout
