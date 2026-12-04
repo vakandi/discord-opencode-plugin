@@ -14,6 +14,7 @@ import { Asr } from './asr.mjs';
 import { Tts } from './tts.mjs';
 import { Transcript } from './transcript.mjs';
 import { Voice } from './voice.mjs';
+import { Show } from './show.mjs';
 import { HttpApi } from './http.mjs';
 
 const args = new Set(process.argv.slice(2));
@@ -59,7 +60,8 @@ async function main() {
   const tts = new Tts(cfg);
   const transcript = new Transcript(cfg);
   const voice = new Voice(cfg, { token, asr, tts, transcript });
-  const api = new HttpApi({ cfg, runtime, asr, voice, transcript });
+  const show = new Show(cfg, voice);
+  const api = new HttpApi({ cfg, runtime, asr, voice, transcript, show });
 
   // Bind first, publish the runtime file only after the port is ours. A
   // losing racer must never overwrite or delete the live daemon's runtime.

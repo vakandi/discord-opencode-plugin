@@ -86,6 +86,15 @@ const DEFAULTS = {
     url: `http://127.0.0.1:${ASR_PORT}`,
     model: '',
   },
+  // discord_show: post a photo/video in a text channel, delete it after N s.
+  // requireVoice keeps the tool tied to a live voice session, as W asked.
+  show: {
+    requireVoice: true,
+    channel: '',
+    defaultSeconds: 20,
+    maxSeconds: 600,
+    maxBytes: 8_000_000,
+  },
   tts: { voice: 'elia', tone: 'friendly' },
 };
 

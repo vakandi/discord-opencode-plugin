@@ -31,8 +31,9 @@ Latency is part of the answer. A correct reply that arrives after an awkward sil
 
 The daemon config has `teamMode` (default ON) and `teamSize` (default 2, minimum 2). Every
 `/voice-start`, `/voice-wake`, `voice_join` and `/voice-status` result carries a `team`
-object: `{ enabled, size }`. Toggle it with `/voice-team on|off [size]` or the
-`voice_team` tool. The user may ask for 4 or 6 members; 2 is the floor.
+object: `{ enabled, size }`. `/voice-team-start [size|off]` joins voice with team mode in one
+command (same join as `/voice-start`); the `voice_team` tool changes it without joining. The
+user may ask for 4 or 6 members; 2 is the floor.
 
 When team mode is **ON**, load the `team-mode` skill and act as the team lead:
 
@@ -119,6 +120,7 @@ The daemon also keeps a bounded in-memory context and an `IMPORTANT NOTES` block
 ## Tools
 
 - `voice_speak` — the only speech path. Text goes in, audio goes out.
+- `discord_show` — show a photo, screenshot, clip or video in the Discord text channel. Use it whenever the answer is visual instead of describing it in words: pass a local `path` or an https `url`, a short `caption`, and `durationSeconds` (5–600). The message is deleted automatically after that delay. It requires the voice session to be joined: if it returns "not in a voice channel", call `voice_join` first. The bot cannot start a real Discord screen share (Go Live is client-only), so this message is the way Elia shows media.
 - `voice_context` — read the recent transcript if you need exact wording.
 - `voice_status` — connection, mode, buffer, ASR state.
 - `voice_join` — join the channel. With no channel, it follows W into his current voice room. Do not call it if the session is already bound.
@@ -136,6 +138,7 @@ The normal rules still apply. No external send, deploy, DNS change, deletion, pu
 - **`voice_speak` returns "idle, 0s" but you hear nothing.** The duration field is null for streaming, so `0s` is not proof. Check `voice_status` and the daemon log. If the log shows `barge-in by ...`, the TTS was cut off; ask Wael to stay silent for the test.
 - **No audio at all.** Check that the bot is not server-muted, that the voice connection is ready, and that the channel is the one Wael is in.
 - **Transcript stops.** Check `voice_status.asr.mode` and the daemon log. If the mode is `none`, the local ASR server is not built or not running: transcription is off, no fallback exists — tell Wael to run `npm run build:asr` and restart the daemon.
+- **`discord_show` says "not in a voice channel".** The bot is not connected: join with `voice_join` (or `/voice-start`) before showing media. If it says a permission is missing, name the exact permission and channel; do not retry blindly.
 - **The wake turn arrives with old context.** That is the design: the context covers everything since the last address, capped. Use the notes file for older facts.
 - **The agent starts answering chatter.** Do not. Only the injected wake turn is a request.
 

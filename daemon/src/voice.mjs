@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { Client, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
+import path from 'node:path';
+import { Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
 import {
   AudioPlayerStatus,
   EndBehaviorType,
@@ -65,6 +66,7 @@ export class Voice {
     this.transcript = transcript;
     this.client = null;
     this.guild = null;
+    this.loggingIn = null;
     this.channel = null;
     this.connection = null;
     this.player = null;
@@ -215,6 +217,17 @@ export class Voice {
 
   async login() {
     if (this.client?.isReady()) return this.client;
+    // Concurrent callers (a voice join and a /show on a cold daemon) must share
+    // one gateway connection; two logins used to race and one caller could read
+    // an empty guild cache while the other client was still connecting.
+    if (this.loggingIn) return this.loggingIn;
+    this.loggingIn = this.doLogin().finally(() => {
+      this.loggingIn = null;
+    });
+    return this.loggingIn;
+  }
+
+  async doLogin() {
     this.client = new Client({
       intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
     });
@@ -222,6 +235,12 @@ export class Voice {
     this.client.on('warn', (msg) => log(`discord warn: ${msg}`));
     this.client.on('voiceStateUpdate', (oldState, newState) => this.onVoiceState(oldState, newState));
     await this.client.login(this.token);
+    // client.login() can resolve before READY: guilds and their channel caches
+    // are only populated by the GUILD_CREATE burst. Waiting for READY is what
+    // makes a /show issued on a cold daemon see the channels.
+    if (!this.client.isReady()) {
+      await new Promise((resolve) => this.client.once(Events.ClientReady, resolve));
+    }
     const configured = this.cfg.guildId ? this.client.guilds.cache.get(this.cfg.guildId) : null;
     this.guild = configured || this.client.guilds.cache.first() || null;
     if (!this.guild) throw new Error('bot is not a member of any guild');
@@ -765,6 +784,72 @@ export class Voice {
     this.listenEnabled = Boolean(enabled);
     log(`listen=${this.listenEnabled}`);
     return this.status();
+  }
+
+  // --- soundboard ---------------------------------------------------------
+
+  soundboardSound(sounds, wanted) {
+    const list = [...sounds.values()];
+    const lower = wanted.toLowerCase();
+    return (
+      sounds.get(wanted) ||
+      list.find((s) => String(s.name || '').toLowerCase() === lower) ||
+      list.find((s) => String(s.name || '').toLowerCase().includes(lower)) ||
+      null
+    );
+  }
+
+  async soundboardList() {
+    if (!this.guild) throw new Error('guild not loaded');
+    const sounds = await this.guild.soundboardSounds.fetch();
+    const premiumTier = this.guild.premiumTier ?? 0;
+    return {
+      premiumTier,
+      maxSounds: [8, 24, 36, 48][premiumTier] ?? 48,
+      sounds: [...sounds.values()]
+        .map((sound) => ({
+          soundId: sound.soundId,
+          name: sound.name,
+          available: sound.available,
+          emoji: sound.emoji?.name ?? null,
+          guildId: sound.guildId ?? null,
+        }))
+        .sort((a, b) => String(a.name).localeCompare(String(b.name))),
+    };
+  }
+
+  async soundboardPlay({ sound } = {}) {
+    if (!this.connection || !this.channel) {
+      throw new Error('not connected to a voice channel (voice_join first)');
+    }
+    const wanted = String(sound || '').trim();
+    if (!wanted) throw new Error('sound required (name or id)');
+    if (!this.guild) throw new Error('guild not loaded');
+
+    const sounds = await this.guild.soundboardSounds.fetch();
+    const target = this.soundboardSound(sounds, wanted);
+    if (!target) {
+      const names = [...sounds.values()].map((s) => s.name).join(', ') || 'none';
+      throw new Error(`soundboard sound not found: ${wanted} (available: ${names})`);
+    }
+    if (target.available === false) {
+      throw new Error(`soundboard sound unavailable: ${target.name}`);
+    }
+
+    await this.channel.sendSoundboardSound({
+      soundId: target.soundId,
+      guildId: target.guildId ?? undefined,
+    });
+    return {
+      ok: true,
+      channel: this.channel.name,
+      channelId: this.channel.id,
+      sound: {
+        soundId: target.soundId,
+        name: target.name,
+        guildId: target.guildId ?? null,
+      },
+    };
   }
 
   status() {

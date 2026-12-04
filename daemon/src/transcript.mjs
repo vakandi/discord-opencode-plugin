@@ -181,28 +181,52 @@ export class Transcript extends EventEmitter {
     this.lastAddressedAt = 0;
     this.lastPartial = null;
     this.wakeName = '';
+    this.wakeNames = [];
     this.wakeVariants = [];
     this.wakeSkeleton = '';
+    this.wakeSkeletonTargets = [];
     this.wakeFirstLetter = '';
     this.wakeRe = null;
     this.stopPhrases = cfg.stopPhrases.map((phrase) => deaccent(phrase).toLowerCase());
-    this.setWakeName(cfg.wakeName || cfg.wakeWords?.[0] || 'elia');
+    this.setWakeNames([cfg.wakeName || cfg.wakeWords?.[0] || 'elia', ...(cfg.wakeAliases || [])]);
   }
 
   // The wake word is the agent's name, not a fixed "Elia". Called by /start
   // with the agent from the OpenCode session, so /voice-start with Gilfoyle
   // listens for "Gilfoyle", /voice-start with Elia listens for "Elia", etc.
+  // Aliases let one voice session answer to several names (agent + config).
   setWakeName(name) {
-    const clean = String(name || '').trim();
-    if (!clean) return;
-    this.wakeName = clean;
-    this.wakeVariants = wakeVariants(clean);
-    this.wakeSkeleton = skeleton(clean);
-    const compact = this.normalize(clean).replace(/[^a-z0-9]/g, '');
-    this.wakeFirstLetter = compact[0] || '';
-    const alternatives = this.wakeVariants.length ? this.wakeVariants : [this.normalize(clean)];
+    this.setWakeNames([name]);
+  }
+
+  setWakeNames(names) {
+    const clean = [
+      ...new Set(
+        (Array.isArray(names) ? names : [names])
+          .map((name) => String(name || '').trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (!clean.length) return;
+    this.wakeNames = clean;
+    this.wakeName = clean.join(' / ');
+    this.wakeVariants = [...new Set(clean.flatMap((name) => wakeVariants(name)))];
+    this.wakeSkeletonTargets = clean
+      .map((name) => ({
+        name,
+        skeleton: skeleton(name),
+        firstLetter: this.normalize(name).replace(/[^a-z0-9]/g, '')[0] || '',
+      }))
+      .filter((entry) => entry.skeleton.length >= 3);
+    this.wakeSkeleton = this.wakeSkeletonTargets[0]?.skeleton || '';
+    this.wakeFirstLetter = this.wakeSkeletonTargets[0]?.firstLetter || '';
+    const alternatives = this.wakeVariants.length ? this.wakeVariants : clean.map((n) => this.normalize(n));
     this.wakeRe = new RegExp(`\\b(${alternatives.map(escapeRe).join('|')})\\b`, 'i');
-    log(`wake name=${clean} variants=${alternatives.length} skeleton=${this.wakeSkeleton}`);
+    log(
+      `wake names=${this.wakeName} variants=${alternatives.length} skeletons=${
+        this.wakeSkeletonTargets.map((entry) => `${entry.name}:${entry.skeleton}`).join(',') || 'none'
+      }`,
+    );
   }
 
   setMode(mode) {
@@ -236,24 +260,30 @@ export class Transcript extends EventEmitter {
   isWake(text) {
     const normalized = this.normalize(text);
     if (this.wakeRe?.test(normalized)) return true;
-    // Short names ("Elia", "Lia") are too ambiguous for consonant matching;
-    // the exact variant regex above is the only path for them.
-    if (!this.wakeSkeleton || this.wakeSkeleton.length < 3) return false;
+    // The consonant-skeleton path is a fallback for ASR misspellings, not a
+    // general resemblance test. On 2026-12-03 15:04 the sentence "…compte
+    // Zen… Revolute… j'envoie l'argent…" woke the bot on "Gilfoyle" (klfl)
+    // through the trailing "j envoie l" (knfl): one edit, no name spoken.
+    // Three guards keep the fallback honest — the name must be near the start
+    // of the utterance, its first word must be a real word (not "j"), and the
+    // first sound must be compatible with the name. Short names ("Elia")
+    // never reach this path.
+    if (!this.wakeSkeletonTargets.length) return false;
     const words = normalized.split(/[^a-z0-9]+/).filter(Boolean);
     if (!words.length) return false;
     const maxWindow = Math.min(3, words.length);
-    // A skeleton distance is only meaningful between comparable words. "quel"
-    // (kl) is two edits away from "Gilfoyle" (klfl) — a 50% difference — so
-    // short candidates are rejected outright and the edit budget stays tight.
-    const threshold = this.wakeSkeleton.length >= 8 ? 2 : 1;
-    const minLength = this.wakeSkeleton.length - 1;
-    for (let size = 1; size <= maxWindow; size += 1) {
-      for (let start = 0; start + size <= words.length; start += 1) {
-        const window = words.slice(start, start + size);
-        if (!firstSoundOk(window[0], this.wakeFirstLetter)) continue;
-        const candidate = skeleton(window.join(' '));
-        if (candidate.length < minLength) continue;
-        if (levenshtein(candidate, this.wakeSkeleton) <= threshold) return true;
+    for (const target of this.wakeSkeletonTargets) {
+      const minLength = target.skeleton.length - 1;
+      for (let size = 1; size <= maxWindow; size += 1) {
+        for (let start = 0; start + size <= words.length && start < 2; start += 1) {
+          const window = words.slice(start, start + size);
+          const firstWord = window[0].replace(/[^a-z0-9]/g, '');
+          if (firstWord.length < 3) continue;
+          if (!firstSoundOk(window[0], target.firstLetter)) continue;
+          const candidate = skeleton(window.join(' '));
+          if (candidate.length < minLength) continue;
+          if (levenshtein(candidate, target.skeleton) <= 1) return true;
+        }
       }
     }
     return false;
@@ -464,6 +494,7 @@ export class Transcript extends EventEmitter {
       mode: this.mode,
       owner: this.owner,
       wakeName: this.wakeName,
+      wakeNames: this.wakeNames,
       wakeVariants: this.wakeVariants.length,
       buffered: this.buffer.length,
       bufferChars: this.buffer.reduce((total, entry) => total + entry.text.length, 0),

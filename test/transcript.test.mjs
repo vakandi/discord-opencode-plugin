@@ -206,3 +206,37 @@ test('switching agent changes the wake word at runtime', () => {
   assert.equal(transcript.isWake('Gilfoyle'), false);
   assert.equal(transcript.status().wakeName, 'elia');
 });
+
+test('wake answers the agent name and its configured aliases', () => {
+  const transcript = makeTranscript({ wakeName: 'Gilfoyle', wakeAliases: ['Elia'] });
+  assert.equal(transcript.isWake('Gilfoyle, tu m’entends ?'), true);
+  assert.equal(transcript.isWake('Wesh Elia, je te parle.'), true);
+  assert.equal(transcript.isWake('Du polonais, pas de deploymate.'), false);
+});
+
+test('wake ignores ordinary speech that shares Gilfoyle’s short skeleton', () => {
+  const transcript = makeTranscript({ wakeName: 'Gilfoyle' });
+  // Live regression 2026-12-03 15:04: this sentence woke the bot and it then
+  // answered a private conversation out loud. It contains no wake word.
+  assert.equal(
+    transcript.isWake(
+      'sur mon compte Zen et pas sur mon compte Revolute parce que Revolute ils ont changé maintenant ils pourront voir que j’envoie l’argent au Maroc',
+    ),
+    false,
+  );
+  // The exact window that matched: "j envoie l" (knfl) at the end of the
+  // sentence. At the start it must still not pass the real-word guard.
+  assert.equal(transcript.isWake('J’envoie l’argent au Maroc'), false);
+});
+
+test('wake accepts a phonetic spelling near the start of the utterance', () => {
+  const transcript = makeTranscript({ wakeName: 'Gilfoyle' });
+  assert.equal(transcript.isWake('Wesh Guilfoy, tu m’entends ?'), true);
+});
+
+test('wake ignores ASR hallucinations on noise', () => {
+  const transcript = makeTranscript({ wakeName: 'Gilfoyle', wakeAliases: ['Elia'] });
+  for (const phrase of ['The', 'Where?', 'Очень поскольку.', 'Vas-y, je vais mettre...', 'Well']) {
+    assert.equal(transcript.isWake(phrase), false, phrase);
+  }
+});

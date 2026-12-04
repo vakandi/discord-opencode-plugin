@@ -46,12 +46,13 @@ function sameToken(a, b) {
 }
 
 export class HttpApi {
-  constructor({ cfg, runtime, asr, voice, transcript }) {
+  constructor({ cfg, runtime, asr, voice, transcript, show }) {
     this.cfg = cfg;
     this.runtime = runtime;
     this.asr = asr;
     this.voice = voice;
     this.transcript = transcript;
+    this.show = show;
     this.server = null;
     this.clients = new Set();
     this.claimClients = new Set();
@@ -139,6 +140,7 @@ export class HttpApi {
         language: this.cfg.language,
         team: { enabled: this.cfg.teamMode, size: this.cfg.teamSize },
         asr: { mode: this.asr.mode, lastError: this.asr.lastError },
+        show: this.show?.status?.() || null,
         recent: this.transcript.recent(20),
       });
     }
@@ -172,6 +174,25 @@ export class HttpApi {
       });
     }
 
+    // Switch the wake name of the live session without leaving or joining
+    // voice. /voice-reset-agent uses this when W changes the OpenCode agent
+    // mid-conversation, so the next wake word is the newly selected agent.
+    if (url.pathname === '/agent' && method === 'POST') {
+      const body = await readBody(req);
+      const agent = String(body.agent || '').trim();
+      if (!agent) return send(res, 400, { ok: false, error: 'agent required' });
+      const live = loadConfig();
+      if (Array.isArray(live.wakeAliases)) this.cfg.wakeAliases = live.wakeAliases;
+      this.transcript.setWakeNames([agent, ...(this.cfg.wakeAliases || [])]);
+      log(`wake agent=${agent} names=${this.transcript.wakeNames.join(',')}`);
+      return send(res, 200, {
+        ok: true,
+        wakeName: this.transcript.wakeName,
+        wakeNames: this.transcript.wakeNames,
+        owner: this.transcript.owner,
+      });
+    }
+
     if (url.pathname === '/start' && method === 'POST') {
       const body = await readBody(req);
       // Pick up a channel saved after the daemon started, so editing
@@ -183,12 +204,16 @@ export class HttpApi {
       // Pick up /voice-team changes without a daemon restart.
       this.cfg.teamMode = live.teamMode;
       this.cfg.teamSize = live.teamSize;
+      if (Array.isArray(live.wakeAliases)) this.cfg.wakeAliases = live.wakeAliases;
       const channel = body.channel || undefined;
       const mode = body.mode === 'wake' ? 'wake' : 'live';
       const sessionID = body.sessionID ? String(body.sessionID) : null;
       // The wake word is the agent's name (gilfoyle, elia, setbon...), sent by
-      // the plugin from the OpenCode session. No agent → keep the last one.
-      if (body.agent) this.transcript.setWakeName(String(body.agent));
+      // the plugin from the OpenCode session, plus aliases from the config.
+      // No agent → keep the last one.
+      if (body.agent) {
+        this.transcript.setWakeNames([String(body.agent), ...(this.cfg.wakeAliases || [])]);
+      }
       await this.voice.start(channel);
       this.voice.setListen(true);
       this.transcript.setOwner(sessionID);
@@ -255,6 +280,42 @@ export class HttpApi {
       const resolvedVoice = this.voice.tts.resolveVoice({ language });
       return send(res, 200, { ok: true, language, voice: resolvedVoice });
     }
+
+    // Post a photo/video in a text channel and delete it after N seconds.
+    // The bot cannot start a real Discord screen share (Go Live is client
+    // only, @discordjs/voice has no send-video API), so "showing" means a
+    // message that stays for the requested duration, then disappears.
+    if (url.pathname === '/show' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const result = await this.show.run(body);
+        return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    // Soundboard: list the guild sounds, then trigger one in the connected
+    // voice channel. Discord requires the bot to be in that channel.
+    if (url.pathname === '/soundboard' && method === 'GET') {
+      try {
+        const result = await this.voice.soundboardList();
+        return send(res, 200, { ok: true, ...result });
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (url.pathname === '/soundboard' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const result = await this.voice.soundboardPlay(body);
+        return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
 
     if (url.pathname === '/speak' && method === 'POST') {
       const body = await readBody(req);

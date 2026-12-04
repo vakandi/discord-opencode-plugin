@@ -6,8 +6,18 @@
   "teamMode": true,
   "teamSize": 2,
   "language": "fr",
-  "wakeWords": ["elia", "elya", "ellia", "ilia"],
-  "stopPhrases": ["stop elia", "merci elia", "c'est bon elia", "laisse tomber elia"],
+  "wakeWords": [
+    "elia",
+    "elya",
+    "ellia",
+    "ilia"
+  ],
+  "stopPhrases": [
+    "stop elia",
+    "merci elia",
+    "c'est bon elia",
+    "laisse tomber elia"
+  ],
   "contextSeconds": 180,
   "engagedSeconds": 120,
   "turnGapMs": 400,
@@ -22,8 +32,16 @@
     "url": "http://127.0.0.1:8790",
     "model": ""
   },
+  "show": {
+    "requireVoice": true,
+    "channel": "",
+    "defaultSeconds": 20,
+    "maxSeconds": 600,
+    "maxBytes": 8000000
+  },
   "tts": {
     "voice": "elia",
     "tone": "friendly"
-  }
+  },
+  "wakeAliases": []
 }

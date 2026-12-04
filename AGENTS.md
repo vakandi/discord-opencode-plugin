@@ -39,12 +39,16 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 | Task | Location |
 |------|----------|
 | Add/modify a slash command or agent tool | `plugin/src/index.ts` |
+| TUI picker commands (`/voice-reset-agent`) | `tui.tsx`, `~/.config/opencode/cli.json` |
 | Voice join, receive, VAD, playback, cross-guild owner lookup | `daemon/src/voice.mjs` |
 | Rolling buffer, wake word, turn aggregation, compaction, notes | `daemon/src/transcript.mjs` |
 | Dynamic wake word (agent name, variants, first-sound guard) | `daemon/src/transcript.mjs`, `daemon/src/http.mjs` (`/start`), `plugin/src/index.ts` (`start`) |
 | Agent voice protocol | `plugin/skills/discord-voice-session/SKILL.md` |
 | Team mode (ON/OFF, subagent protocol, mailbox) | `plugin/skills/team-mode/SKILL.md`, `daemon/src/http.mjs` (`/team`), `plugin/src/index.ts` (`teamProtocol`) |
 | ASR client, partial/final decode (no external fallback) | `daemon/src/asr.mjs` |
+| Photo/video display, timed delete (`discord_show`) | `daemon/src/show.mjs` |
+| Native Discord Go Live, VLC + Accessibility (`discord_golive`) | `tools/native-share/`, `plugin/src/index.ts` (`goliveSummary`, `runCommand`) |
+| Soundboard list/play (`discord_soundboard`) | `daemon/src/voice.mjs` (`soundboardList`, `soundboardPlay`), `daemon/src/http.mjs` (`/soundboard`) |
 | TTS synthesis/streaming | `daemon/src/tts.mjs`, `daemon/scripts/edge_stream.py` |
 | HTTP API + SSE, `/claim`, `?claim=1` | `daemon/src/http.mjs`, `plugin/src/index.ts` |
 | Config defaults, tokens, Parakeet model resolution | `daemon/src/config.mjs` |
@@ -55,7 +59,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 ## CODE MAP
 | Symbol / unit | Type | Location | Role |
 |---|---|---|---|
-| `default { id, setup(ctx) }` | plugin object | `plugin/src/index.ts` | 8 commands + 8 tools + 2 skills |
+| `default { id, setup(ctx) }` | plugin object | `plugin/src/index.ts` | 8 server commands + 12 tools + 2 skills |
 | `Voice` | class | `daemon/src/voice.mjs` | gateway, join, per-user PCM, VAD, playback |
 | `Transcript` | class | `daemon/src/transcript.mjs` | live/wake/off, wake match, turn batching, notes |
 | `setWakeName` / `isWake` | methods | `daemon/src/transcript.mjs` | agent-name wake word, variants, first-sound guard |

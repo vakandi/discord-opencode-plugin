@@ -1,6 +1,6 @@
 # PLUGIN — OpenCode V2 bridge
 
-**Purpose:** OpenCode V2 server plugin (runs in Bun). Registers 8 slash commands + 8 agent tools,
+**Purpose:** OpenCode V2 server plugin (runs in Bun). Registers 8 slash commands + 9 agent tools,
 spawns/health-checks the daemon, consumes its SSE stream, injects turns into **one pinned session**.
 All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
 
@@ -19,12 +19,14 @@ All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
   expose `ctx.skill`.
 - Session injection: `ctx.session.prompt({ sessionID, text, delivery: 'steer' })` — `steer` is
   used for both the start/wake system prompt and the injected turns (index.ts:411).
-- 8 commands: `voice-start`, `voice-stop`, `voice-status`, `voice-language`, `voice-team`,
-  `voice-wake`, and the aliases `start`/`stop` (index.ts:515–622). 8 tools: `voice_speak`,
-  `voice_status`, `voice_join`, `voice_leave`, `voice_listen`, `voice_language`, `voice_team`,
-  `voice_context` (index.ts:682–877).
+- 8 server commands: `voice-start`, `voice-stop`, `voice-status`, `voice-language`, `voice-team-start`,
+  `voice-wake`, and the aliases `start`/`stop` (index.ts:515–622). `tui.tsx` adds the
+  `/voice-reset-agent` TUI command. 12 tools: `voice_speak`,
+  `discord_show`, `voice_status`, `voice_join`, `voice_leave`, `voice_listen`, `voice_language`,
+  `voice_team`, `voice_set_agent`, `voice_context`, `discord_golive`, `discord_soundboard` (index.ts:680–1040).
 - Team mode is a daemon-owned setting (`teamMode`, `teamSize`) returned as `team` by `/start`
-  and `/status`; `/voice-team on|off [size]` and `voice_team` write it through `POST /team`.
+  and `/status`; `/voice-team-start [size|off]` and `voice_team` write it through `POST /team`,
+  then the command joins voice exactly like `/voice-start`.
   The start/wake prompts and `voice_join` result carry `teamProtocol()` (index.ts:27–42), which
   forces the OpenCode mapping: `subagent`, not Devin's `run_subagent`.
 
@@ -49,8 +51,12 @@ All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
 - Daemon config owns `teamMode` (default `true`) and `teamSize` (default `2`, minimum `2`,
   cap `12`). `/start` reloads both from the config file and returns `team: {enabled,size}`;
   `/status` returns the same; `POST /team` validates, persists and updates the live cfg.
-- `/voice-team on|off [size]` and the `voice_team` tool write through `/team`. `/voice-team`
-  with no argument (or `status`) reads `/status`.
+- `/voice-team-start [size|off]` writes through `/team`, then joins voice exactly like
+  `/voice-start` (optional channel name if the argument is not a size). The `voice_team` tool
+  reads or writes the setting without joining.
+- `/voice-reset-agent` is a **TUI** command in `tui.tsx` (registered in `cli.json`), not the
+  server plugin. It opens `DialogSelect` with every host agent and writes the choice through
+  `POST /agent`; the server-side `voice_set_agent` tool applies it too, without rejoining voice.
 - `teamProtocol()` (index.ts:27–42) is appended to every start/wake system prompt and to the
   `voice_join` result `hint`. It forces the OpenCode mapping (`subagent` with `background:true`;
   resume with `sessionID`) because the global `team-mode` skill is written for Devin.
@@ -78,6 +84,37 @@ All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
 - HTTP auth: `x-token: runtime.token` on every call and on SSE; `/health` is public.
 - SSE: manual `\n\n` frame parser, reconnect backoff 1 s → 15 s cap, connects with
   `/events?claim=1` (index.ts:448); `partial` events are logged only, never injected.
+
+## NATIVE GO LIVE (`discord_golive`)
+- Independent of the voice daemon: it drives the Discord **client** through the
+  Accessibility API, so it needs no token, no gateway and no voice session. Do not gate it on
+  `pinnedSession`.
+- Helper: `<repoRoot>/tools/native-share/share-vlc.sh` (`native-share.swift`, built by
+  `build.sh`). `REPO_ROOT` comes from `repo.json`, so the installed plugin always calls the
+  repo copy — never duplicate the Swift source under `plugin/`.
+- Contract: helper prints one JSON report on stdout (`ok`, per-step objects, `timings`,
+  `summary`), exit 0 only when the requested action was verified. `runCommand` captures
+  stdout/stderr with a timeout; `goliveSummary` turns the JSON into the plain-text checklist
+  the agent must see. Never replace it with "done".
+- macOS only. Requires Accessibility permission for the host process, VLC, and a running
+  Discord client sitting on a voice channel. `share` activates Discord briefly only when the
+  target point is occluded, then restores the previous frontmost app.
+- VLC fast path: if VLC already plays the requested file, it is reused (no relaunch);
+  `timings.vlcMs` shows it. Full cold start is dominated by VLC launch, not by the clicks.
+
+## SOUNDBOARD (`discord_soundboard`)
+- Daemon owns it: `GET /soundboard` lists the connected guild's sounds
+  (`guild.soundboardSounds.fetch()`) plus `premiumTier`/`maxSounds`, `POST /soundboard {sound}`
+  resolves a name or id and calls `voiceChannel.sendSoundboardSound({soundId, guildId})`.
+- No create/delete/clear route. The agent can list and play only; changing the sounds is a
+  human-run Discord.js script (the 2026-12-03 mix was uploaded that way). This keeps the agent
+  from wiping the guild's board while a voice session is live.
+- Discord slots: 8 base, +16 per boost tier (24/36/48), surfaced as `maxSounds`.
+- Requires the bot connected to voice (`voice_join`/`/voice-start`) for list/play and the pinned
+  voice session owner for every action.
+- Route errors come back as the daemon `error` string (403 permission, not connected, sound not
+  found with the available names, slot limit reached). Do not retry-loop a 403: the bot lacks
+  the permission in that guild.
 
 ## CONVENTIONS
 - TS is executed from source by Bun; **no build step, no tsconfig, no typecheck**.

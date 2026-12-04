@@ -21,8 +21,9 @@ Two listening modes:
 - **live** (`/voice-start`, alias `/start`) — every completed human turn is sent to the
   session after a 400 ms speech gap. While someone is still speaking, a tail window is
   transcribed every 800 ms as a `partial` event; partials never wake the agent.
-- **wake** (`/voice-wake`) — chatter stays in a local RAM buffer; saying "Elia" flushes the
-  last 3 minutes as context and opens a 120 s engagement window.
+- **wake** (`/voice-wake`) — chatter stays in a local RAM buffer; saying the wake word flushes
+  the last 3 minutes as context and opens a 120 s engagement window. The wake word is the
+  agent's name from the session that started voice, plus every alias in `wakeAliases`.
 
 Speakers are not guessed: Discord gives one PCM stream per user, so every transcript line and
 every injected turn carries the member's display name, `@username` and the voice channel.
@@ -36,10 +37,30 @@ Full design and trade-offs: [PLAN.md](PLAN.md).
 - `/voice-wake` — join but only react to "Elia".
 - `/voice-status` — connection, mode, language, buffer.
 - `/voice-language fr|en|...` — set ASR + TTS language.
-- `/voice-team on|off [size]` — enable/disable team mode; size defaults to 2 (minimum 2).
+- `/voice-team-start [size|off]` — join and start the live conversation with team mode; size
+  defaults to 2 (minimum 2), `off` starts without a team.
+- `/voice-reset-agent` — TUI picker: lists every OpenCode agent and sets the voice wake name.
 
-Agent tools: `voice_speak`, `voice_status`, `voice_join`, `voice_leave`, `voice_listen`,
-`voice_language`, `voice_team`, `voice_context`.
+Agent tools: `voice_speak`, `discord_show`, `voice_status`, `voice_join`, `voice_leave`,
+`voice_listen`, `voice_language`, `voice_team`, `voice_context`, `discord_golive`,
+`discord_soundboard`.
+
+`discord_show` posts a photo or video in the session's text channel and deletes it after the
+requested delay (5–600 s). It requires an active voice connection; it is how the bot shows
+media, since Discord screen share is client-only and unavailable to bots.
+
+`discord_golive` starts, stops or inspects a **native** Discord Go Live of a VLC window on
+this Mac, using Wael's own Discord client: no bot, no logout, no selfbot. It drives the real
+share button and picker through the Accessibility API, then verifies the stream. The result
+is a step-by-step report — VLC ready or launched, share button found/clicked, picker opened,
+source tile found/clicked, stream verified, timings, focus restoration — so the agent knows
+exactly which step worked. macOS only, requires Accessibility permission and VLC. Source and
+mechanics: [`tools/native-share/`](tools/native-share/).
+
+`discord_soundboard` lists the guild's soundboard sounds and triggers one in the voice channel
+the bot is connected to. `action: "list"` returns names and ids; `action: "play"` accepts a
+name or id and sends it through Discord's soundboard endpoint. It needs an active voice
+connection, so join first with `voice_join` or `/voice-start`.
 
 ## Requirements
 
@@ -72,6 +93,11 @@ npx discord-opencode-live uninstall   # remove the plugin entry, keep the config
 ```
 
 Set `guildId` in the seeded config before the first `/voice-start`.
+
+`wakeAliases` (array of names) lets one voice session answer to more than its agent name.
+The session that runs `/voice-start` contributes its agent name; aliases are added on top.
+For example `"wakeAliases": ["Elia"]` keeps "Elia" working even when the voice session was
+started from the Gilfoyle agent.
 
 ### From a checkout
 
@@ -125,9 +151,11 @@ Daemon logs: `~/.opencode/discord-voice/daemon.log`.
 - TTS: edge-tts streaming produces the first MP3 byte after 1.6-2.0 s for a short sentence,
   total 1.9-2.8 s. `voice_speak` starts playback on the first chunk.
 - Daemon HTTP: `/health`, token auth, `/status`, plugin autostart verified.
-- Plugin registration: 8 commands and 8 tools are registered in `plugin/src/index.ts`,
-  including `/voice-team` and `voice_team`; the installed copy transpiles with Bun and the
-  live session exposes the new `voice_team` tool.
+- Plugin registration: 8 server commands + 1 TUI command and 12 tools; the server commands live
+  in `plugin/src/index.ts` and the TUI command in `tui.tsx`, including `/voice-team-start`,
+  `/voice-reset-agent`, `voice_team`, `discord_golive` and
+  `discord_soundboard`; the
+  installed copy transpiles with Bun and the live session exposes the new tools.
 
 Still requires a live channel test: voice join, receive, real transcript injection,
 `voice_speak` playback, barge-in and multi-speaker attribution.

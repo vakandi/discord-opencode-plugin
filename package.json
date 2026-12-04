@@ -1,6 +1,6 @@
 {
   "name": "discord-opencode-live",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Discord voice bridge for OpenCode: local GPU transcription, wake word, and a single voice_speak TTS path",
   "keywords": [
     "opencode",
@@ -33,6 +33,8 @@
     "plugin/package.json",
     "plugin/src/",
     "plugin/skills/",
+    "tui.tsx",
+    "tools/",
     "daemon/src/",
     "daemon/scripts/edge_stream.py",
     "asr-server/Cargo.toml",

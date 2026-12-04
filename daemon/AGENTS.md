@@ -11,6 +11,7 @@ pure ESM (`.mjs`), no TypeScript.
 | `src/voice.mjs` | `Voice` | join, multi-guild target resolution, permissions, receive, VAD, playback |
 | `src/transcript.mjs` | `Transcript extends EventEmitter` | live/wake/off, wake match, turn batching, bounded buffer + notes |
 | `src/asr.mjs` | `Asr` | spawn/health-check asr-server, `/transcribe` (no external fallback) |
+| `src/show.mjs` | `Show` | post a photo/video in a text channel, delete it after N seconds |
 | `src/tts.mjs` | `Tts` | edge-tts streaming + file synth, voice/tone resolution |
 | `src/http.mjs` | `HttpApi` | routes, token auth, SSE `/events` |
 | `src/config.mjs` | — | defaults, deep-merge, tokens, runtime.json, Parakeet model lookup |
@@ -20,13 +21,19 @@ pure ESM (`.mjs`), no TypeScript.
 - Public: `GET /health` (pid/uptime/asr state — singleton probe).
 - Token-gated (`x-token` or `Authorization: Bearer`, timing-safe): `GET /status`,
   `GET /transcript`, `GET /events` (SSE; `?claim=1` marks a claim-capable subscriber),
-  `POST /start`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/team`, `/speak`.
-  1 MB body cap. Errors `{"ok":false,"error"}`.
+  `POST /start`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/team`, `/agent`, `/speak`, `/show`,
+  `GET /soundboard`, `POST /soundboard`. 1 MB body cap. Errors `{"ok":false,"error"}`.
+- Soundboard: `GET /soundboard` returns `{sounds,premiumTier,maxSounds}`; `POST /soundboard
+  {sound}` plays in the connected channel. Slots are 8/24/36/48 by boost tier. There is no
+  create/delete/clear route: sounds are managed by a human-run script, never by the agent.
 - `/start` sets `owner = sessionID`, mode `live|wake`, and (if `agent` is present)
-  `transcript.setWakeName(agent)`; `/mode off` leaves voice. It reloads `teamMode`/`teamSize`
-  from the config and returns `team: {enabled,size}`.
+  `transcript.setWakeNames([agent, ...cfg.wakeAliases])`; `/mode off` leaves voice. It reloads
+  `teamMode`/`teamSize`/`wakeAliases` from the config and returns `team: {enabled,size}`.
 - `/status` returns the same `team` object. `/team` accepts `{enabled?: boolean, size?: number}`,
   floors `size` at 2, caps it at 12, persists via `saveConfig`, and updates the live cfg.
+- `/agent` accepts `{agent}` and rewrites the live wake names to `[agent, ...wakeAliases]`
+  without leaving or joining voice. It reloads `wakeAliases` from the config first. Used by
+  `/voice-reset-agent` when W switches OpenCode agents mid-session.
   `/language` persists to the user config via `saveConfig`.
 - `/start` with no `channel` passes `undefined` on purpose: `Voice.resolveTarget` follows W into
   his current voice room in any mutual guild, then falls back to the configured/occupied channel.

@@ -59,8 +59,8 @@ function teamFromConfig(): { enabled: boolean; size: number } {
   }
 }
 
-// /voice-team accepts: on, off, on 4, 6, size 6, status. It returns null
-// when the argument is not a team setting, so the command can show status.
+// /voice-team-start accepts: off, on, on 4, 6, size 6. It returns null when
+// the argument is not a team setting, so the command can treat it as a channel.
 function parseTeamArg(raw: string): { enabled?: boolean; size?: number } | null {
   const text = String(raw || '').trim().toLowerCase();
   if (!text || text === 'status') return null;
@@ -246,6 +246,133 @@ async function call(runtime: Runtime, route: string, init: RequestInit = {}, tim
 
 function textResult(text: string, metadata?: Record<string, unknown>): ToolResult {
   return { content: [{ type: 'text', text }], metadata };
+}
+
+function runCommand(
+  argv: string[],
+  timeoutMs: number,
+): Promise<{ code: number; stdout: string; stderr: string; ms: number }> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, ms: Date.now() - started });
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // already gone
+      }
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', (error) => {
+      stderr += `\n${(error as Error).message}`;
+      finish(-1);
+    });
+    child.on('close', (code) => finish(code ?? -1));
+  });
+}
+
+// The native helper prints one JSON report per run. The agent must see, in
+// plain text, whether each step really happened: VLC ready or launched,
+// Discord button found/clicked, picker opened, tile found/clicked, stream
+// verified. Never collapse that to "done".
+function goliveSummary(report: any): string {
+  const lines: string[] = [];
+  const action = report?.action || 'share';
+  const total = report?.timings?.totalMs;
+  const ok = report?.ok === true;
+
+  if (action === 'status') {
+    lines.push(`Discord Go Live — état (${total ?? '?'} ms)`);
+    lines.push(`- Direct: ${report?.streaming ? 'actif' : 'inactif'}.`);
+    if (report?.shareButton?.found) {
+      lines.push(
+        `- Bouton « Partage ton écran »: présent (${report.shareButton.x},${report.shareButton.y}), dessus: ${report.shareButton.occludedBy}.`,
+      );
+    } else {
+      lines.push('- Bouton « Partage ton écran »: absent.');
+    }
+    if (report?.vlc) {
+      lines.push(`- VLC: ${report.vlc.title || '?'}${report.vlc.minimized ? ' (minimisé)' : ''}.`);
+    } else {
+      lines.push('- VLC: pas de fenêtre.');
+    }
+    return lines.join('\n');
+  }
+
+  if (action === 'stop') {
+    lines.push(`Discord Go Live — arrêt ${ok ? 'OK' : 'ÉCHEC'} (${total ?? '?'} ms)`);
+    if (report?.note === 'not-streaming') {
+      lines.push('- Aucun direct en cours.');
+    } else if (ok) {
+      lines.push('- Direct arrêté (vérifié).');
+    } else {
+      lines.push(`- Arrêt non confirmé${report?.error ? ` (${report.error})` : ''}.`);
+    }
+    if (report?.occludedBy) {
+      lines.push(`- Bouton masqué par ${report.occludedBy} → Discord activé puis focus restauré.`);
+    }
+    return lines.join('\n');
+  }
+
+  lines.push(`Discord Go Live — ${ok ? 'OK' : 'ÉCHEC'} (${total ?? '?'} ms)`);
+  const vlc = report?.vlc || {};
+  if (vlc.ok === true) {
+    lines.push(
+      `- VLC: ${vlc.action === 'already-playing' ? 'déjà en lecture' : 'lancé'} (${vlc.title || vlc.filename || '?'}), non minimisé, fenêtre placée.`,
+    );
+  } else {
+    lines.push(`- VLC: ÉCHEC — ${vlc.error || 'fenêtre introuvable'}.`);
+  }
+  if (report?.discord?.pid) lines.push(`- Discord: pid ${report.discord.pid}.`);
+  const share = report?.shareButton;
+  if (share?.found) {
+    lines.push(
+      `- Bouton « Partage ton écran »: trouvé (${share.x},${share.y}) via ${share.via || '?'}${share.occludedBy ? `, masqué par ${share.occludedBy}` : ''}${share.clicked ? ', cliqué' : ', NON cliqué'}.`,
+    );
+  } else {
+    lines.push('- Bouton « Partage ton écran »: introuvable.');
+  }
+  if (report?.picker) lines.push(`- Picker: ${report.picker.opened ? 'ouvert' : 'non ouvert'}.`);
+  const tile = report?.tile;
+  if (tile?.found) {
+    lines.push(
+      `- Source: tile « ${tile.title} » trouvé (${tile.x},${tile.y})${tile.occludedBy ? `, masqué par ${tile.occludedBy}` : ''}${tile.clicked ? ', cliqué' : ', NON cliqué'}.`,
+    );
+  } else {
+    lines.push('- Source: tile introuvable.');
+  }
+  if (report?.verify) {
+    lines.push(
+      report.verify.streaming
+        ? `- Vérification: direct actif (bouton « Arrêter de streamer » présent, ${report.verify.attempts} essai(s)).`
+        : '- Vérification: direct NON confirmé.',
+    );
+  }
+  if (report?.focus?.restoredTo) {
+    lines.push(`- Focus: Discord activé brièvement, rendu à ${report.focus.restoredTo}.`);
+  }
+  if (report?.error) lines.push(`- Erreur: ${report.error}.`);
+  if (report?.timings) {
+    const t = report.timings;
+    lines.push(
+      `- Temps: VLC ${t.vlcMs ?? '?'} ms, clic partage ${t.shareClickMs ?? '?'} ms, tile ${t.tileMs ?? '?'} ms, vérif ${t.verifyMs ?? '?'} ms, total ${t.totalMs ?? '?'} ms.`,
+    );
+  }
+  return lines.join('\n');
 }
 
 export default {
@@ -497,7 +624,7 @@ export default {
       const raw = String(input?.prompt?.text ?? '').trim();
       if (!raw || raw.includes('\n') || raw.length > 80) return undefined;
       if (/^failed to run command/i.test(raw)) return undefined;
-      return raw.replace(/^\/?(voice-start|voice-wake|start)\b/i, '').trim() || undefined;
+      return raw.replace(/^\/?(voice-team-start|voice-team|voice-start|voice-wake|start)\b/i, '').trim() || undefined;
     };
 
     await ctx.command.transform((editor) => {
@@ -562,28 +689,26 @@ export default {
         });
       });
 
-      add('voice-team', 'Enable/disable team mode and set the subagent count (default 2, minimum 2)', async (input) => {
+      add('voice-team-start', 'Join Discord voice and start live conversation with team mode enabled', async (input) => {
         const raw = String(input?.prompt?.text ?? '').trim();
         // Same guard as commandArg: a replayed long prompt must not be parsed
         // as a team size. Only a short single-line argument is a setting.
-        const arg = raw && !raw.includes('\n') && raw.length <= 40 ? raw : '';
-        const runtime = await ensureDaemon();
+        const arg = raw && !raw.includes('\n') && raw.length <= 80 ? raw : '';
         const patch = parseTeamArg(arg);
-        if (!patch) {
-          const result = await call(runtime, '/status');
-          const team = result?.team || teamFromConfig();
-          await ctx.session.prompt({
-            sessionID: input.sessionID,
-            text: `[Système] Mode équipe: ${team.enabled ? 'ON' : 'OFF'} — ${team.size} subagents. Utilise /voice-team on|off [taille] pour changer.`,
-            delivery: 'steer',
-          });
-          return;
-        }
-        const result = await call(runtime, '/team', { method: 'POST', body: patch });
-        const team = result.team;
+        // A team setting (size/off) is not a channel; anything else is the
+        // channel name, exactly like /voice-start.
+        const channel = patch ? undefined : commandArg(input);
+        const runtime = await ensureDaemon();
+        await call(runtime, '/team', {
+          method: 'POST',
+          body: patch ? { enabled: patch.enabled ?? true, ...(patch.size ? { size: patch.size } : {}) } : { enabled: true },
+        });
+        const result = await start(input.sessionID, channel, 'live', input.agent);
+        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const team = result?.team || teamFromConfig();
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Mode équipe ${team.enabled ? 'ON' : 'OFF'} — ${team.size} subagents.\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'} — mode équipe ${team.enabled ? `ON (${team.size} subagents)` : 'OFF'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -731,6 +856,161 @@ export default {
       });
 
       editor.add({
+        name: 'discord_show',
+        description:
+          'Show a photo, screenshot, clip or video to Wael in the Discord text channel of the live voice session. Use it instead of describing a visual in words: post the media with a caption, keep it on screen for durationSeconds, then it is deleted automatically. Requires an active voice connection (join first with voice_join or /voice-start). The bot cannot start a real screen share, so this is how Elia shows media in Discord.',
+        input: {
+          type: 'object',
+          properties: {
+            path: {
+              type: 'string',
+              description: 'Absolute path to a local image or video under the home directory or a temp dir',
+            },
+            url: { type: 'string', description: 'Public https URL of an image or video, instead of path' },
+            caption: { type: 'string', description: 'Short caption above the media' },
+            durationSeconds: {
+              type: 'number',
+              description: 'How long the media stays visible, 5 to 600 seconds (default 20)',
+            },
+            channel: {
+              type: 'string',
+              description: 'Text channel name or id; defaults to show.channel, then the voice channel category',
+            },
+            dryRun: { type: 'boolean', description: 'Resolve and validate without posting' },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any, context: any) {
+          const owner = await recoverOwner();
+          if (!owner || context?.sessionID !== owner) {
+            return textResult(
+              'Voice is not active in this session. Run /voice-start (or voice_join) in the session that should show media.',
+            );
+          }
+          const runtime = await ensureDaemon();
+          try {
+            const result = await call(runtime, '/show', { method: 'POST', body: input }, 60_000);
+            if (result.dryRun) {
+              return textResult(
+                `Dry run OK: ${result.kind} (${result.size} bytes) would be shown in #${result.channelName} for ${result.durationSeconds}s.`,
+                result,
+              );
+            }
+            return textResult(
+              `Showing ${result.kind} in #${result.channelName} for ${result.durationSeconds}s (message ${result.messageId}), deleted at ${result.expiresAt}.`,
+              result,
+            );
+          } catch (error) {
+            return textResult(`discord_show failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'discord_golive',
+        description:
+          "Start, stop or inspect a native Discord screen share (Go Live) of a VLC window on this Mac, using Wael's own Discord client — no bot session, no logout. Returns a step-by-step report: VLC ready (or launched), Discord share button found and clicked, picker opened, source tile found and clicked, stream verified, timings, focus restoration. The helper needs Accessibility permission and VLC; macOS only.",
+        input: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['share', 'stop', 'status'],
+              description: 'share (default) starts Go Live; stop ends it; status inspects the dock and VLC.',
+            },
+            video: {
+              type: 'string',
+              description: 'Absolute path of the video VLC should play and share (default /tmp/golive-live.mp4).',
+            },
+            timeoutMs: {
+              type: 'number',
+              description: 'Helper timeout in ms (default 30000, max 180000).',
+            },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          const helper = path.join(REPO_ROOT, 'tools', 'native-share', 'share-vlc.sh');
+          if (!fs.existsSync(helper)) {
+            return textResult(
+              `discord_golive: helper introuvable (${helper}). Lance tools/native-share/build.sh dans le repo.`,
+            );
+          }
+          const action = input?.action === 'stop' || input?.action === 'status' ? input.action : 'share';
+          const argv = [helper, action];
+          if (action === 'share') argv.push(String(input?.video || '/tmp/golive-live.mp4'));
+          const timeout = Math.min(180_000, Math.max(5_000, Number(input?.timeoutMs) || 30_000));
+          const run = await runCommand(argv, timeout);
+          let report: any = null;
+          const lines = run.stdout.trim().split('\n');
+          for (let i = lines.length - 1; i >= 0; i -= 1) {
+            try {
+              report = JSON.parse(lines[i]);
+              break;
+            } catch {
+              // keep looking for the JSON line
+            }
+          }
+          if (!report) {
+            return textResult(
+              `discord_golive ${action}: échec (exit ${run.code}, ${run.ms} ms).\nstdout:\n${run.stdout}\nstderr:\n${run.stderr.slice(-3000)}`,
+            );
+          }
+          const json = report.ok === true ? '' : `\n\nJSON: ${JSON.stringify(report)}`;
+          return textResult(`${goliveSummary(report)}${json}`, report);
+        },
+      });
+
+      editor.add({
+        name: 'discord_soundboard',
+        description:
+          'List or play the Discord soundboard sounds of the live voice channel, using the bot already connected to voice. Use action "list" to get every sound name and id, action "play" with a sound name or id to trigger it in the channel Wael is in. Requires an active voice connection (voice_join or /voice-start).',
+        input: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['list', 'play'],
+              description: 'list (default) or play',
+            },
+            sound: { type: 'string', description: 'Sound name or sound id (required for play)' },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any, context: any) {
+          const owner = await recoverOwner();
+          if (!owner || context?.sessionID !== owner) {
+            return textResult(
+              'Voice is not active in this session. Run /voice-start (or voice_join) in the session that should play sounds.',
+            );
+          }
+          const runtime = await ensureDaemon();
+          try {
+            if (input?.action === 'play') {
+              const sound = String(input?.sound || '').trim();
+              if (!sound) {
+                return textResult('discord_soundboard play: "sound" required (name or id). Use action "list" first.');
+              }
+              const result = await call(runtime, '/soundboard', { method: 'POST', body: { sound } }, 20_000);
+              return textResult(`Soundboard: « ${result.sound.name} » joué dans #${result.channel}.`, result);
+            }
+            const result = await call(runtime, '/soundboard', {}, 20_000);
+            const sounds = result.sounds || [];
+            const capacity = Number.isFinite(result.maxSounds)
+              ? ` — ${sounds.length}/${result.maxSounds} slots (tier ${result.premiumTier ?? 0})`
+              : '';
+            if (!sounds.length) return textResult(`Soundboard: aucun son dans ce serveur${capacity}.`, result);
+            const lines = sounds.map(
+              (s: any) => `- ${s.name} — ${s.soundId}${s.available === false ? ' (indisponible)' : ''}`,
+            );
+            return textResult(`Soundboard (${sounds.length})${capacity} :\n${lines.join('\n')}`, result);
+          } catch (error) {
+            return textResult(`discord_soundboard failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
         name: 'voice_status',
         description: 'Show whether the Discord voice bot is connected and listening.',
         input: { type: 'object', properties: {}, additionalProperties: false },
@@ -863,6 +1143,31 @@ export default {
             return textResult(`${JSON.stringify(team, null, 2)}\n${teamProtocol(team)}`, team);
           } catch (error) {
             return textResult(`Voice team failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_set_agent',
+        description: 'Set the Discord voice wake name to an OpenCode agent name without leaving the voice channel.',
+        input: {
+          type: 'object',
+          properties: {
+            agent: { type: 'string', description: 'OpenCode agent name' },
+          },
+          required: ['agent'],
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          try {
+            const runtime = await ensureDaemon();
+            const result = await call(runtime, '/agent', {
+              method: 'POST',
+              body: { agent: String(input.agent) },
+            });
+            return textResult(`Wake name set to ${result.wakeName}.`, result);
+          } catch (error) {
+            return textResult(`Voice set agent failed: ${(error as Error).message}`);
           }
         },
       });

@@ -5,6 +5,7 @@ IFS=$'\n\t'
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEST="${DISCORD_VOICE_PLUGIN_DIR:-$HOME/.config/opencode/plugins-v2/discord-voice}"
 CONFIG="${OPENCODE_CONFIG:-$HOME/.config/opencode/opencode.json}"
+CLI_CONFIG="${OPENCODE_CLI_CONFIG:-$HOME/.config/opencode/cli.json}"
 SRC_PLUGIN="$REPO/plugin"
 DST_PLUGIN="$DEST/plugin"
 MODE="${1:-install}"
@@ -16,8 +17,8 @@ usage() {
   cat >&2 <<EOF
 Usage: ./sync.sh [install|check|restart-daemon]
 
-  install         copy plugin/ to $DST_PLUGIN and point opencode.json at it (default)
-  check           verify the installed copy, repo.json and opencode.json entry
+  install         copy plugin/ to $DST_PLUGIN, copy tui.tsx and register it in cli.json
+  check           verify the installed copy, repo.json, opencode.json and cli.json entries
   restart-daemon  stop the running daemon so the next voice command starts it fresh
 EOF
 }
@@ -42,6 +43,9 @@ with open(out, "w") as fh:
     fh.write("\n")
 PY
   log "wrote $DST_PLUGIN/repo.json"
+  [[ -f "$REPO/tui.tsx" ]] || die "missing $REPO/tui.tsx"
+  cp "$REPO/tui.tsx" "$DEST/tui.tsx"
+  log "copied tui.tsx -> $DEST/tui.tsx"
 }
 
 update_config() {
@@ -74,6 +78,26 @@ print(f"[sync] config appended: {dst_url}")
 PY
 }
 
+update_cli_config() {
+  [[ -f "$CLI_CONFIG" ]] || { log "no $CLI_CONFIG; TUI command not registered"; return 0; }
+  python3 - "$CLI_CONFIG" "$DEST" <<'PY'
+import json, os, sys
+config_path, dest = sys.argv[1], sys.argv[2]
+url = "file://" + os.path.abspath(dest)
+with open(config_path) as fh:
+    data = json.load(fh)
+plugins = data.setdefault("plugins", [])
+if url in plugins:
+    print(f"[sync] cli.json already points at {url}")
+else:
+    plugins.append(url)
+    with open(config_path, "w") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    print(f"[sync] cli.json appended: {url}")
+PY
+}
+
 check_install() {
   [[ -f "$DST_PLUGIN/index.js" ]] || die "installed index.js missing"
   [[ -f "$DST_PLUGIN/src/index.ts" ]] || die "installed src/index.ts missing"
@@ -95,12 +119,26 @@ if url not in raw:
     raise SystemExit(f"config does not reference {url}")
 print(f"[sync] config -> {url}")
 PY
+  [[ -f "$DEST/tui.tsx" ]] || die "installed tui.tsx missing"
+  python3 - "$CLI_CONFIG" "$DEST" <<'PY'
+import json, os, sys
+config_path, dest = sys.argv[1], sys.argv[2]
+url = "file://" + os.path.abspath(dest)
+try:
+    data = json.load(open(config_path))
+except Exception as error:
+    raise SystemExit(f"cannot read {config_path}: {error}")
+if url not in (data.get("plugins") or []):
+    raise SystemExit(f"cli.json does not reference {url}")
+print(f"[sync] cli.json -> {url}")
+PY
   if command -v bun >/dev/null 2>&1; then
     local out
     out="$(mktemp -d)"
     bun build "$DST_PLUGIN/src/index.ts" --target=bun --outdir="$out" >/dev/null
+    bun build "$DEST/tui.tsx" --target=bun --outdir="$out" >/dev/null
     rm -rf "$out"
-    log "installed plugin transpiles with bun"
+    log "installed plugin and TUI transpile with bun"
   fi
 }
 
@@ -121,6 +159,7 @@ case "$MODE" in
   install)
     install_plugin
     update_config
+    update_cli_config
     check_install
     log "done. Edit the repo freely; run ./sync.sh when you want the live plugin updated."
     ;;
