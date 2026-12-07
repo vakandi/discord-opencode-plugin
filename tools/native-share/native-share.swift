@@ -22,6 +22,8 @@
 
 import Cocoa
 import ApplicationServices
+import Vision
+import ImageIO
 
 let T0 = CFAbsoluteTimeGetCurrent()
 func elapsed() -> Int { Int((CFAbsoluteTimeGetCurrent() - T0) * 1000) }
@@ -85,6 +87,73 @@ func elementAt(_ app: AXUIElement, _ x: CGFloat, _ y: CGFloat) -> AXUIElement? {
     var el: AXUIElement?
     let err = AXUIElementCopyElementAtPosition(app, Float(x), Float(y), &el)
     return err == .success ? el : nil
+}
+
+/// Discord window frame in screen points. The share button and the picker tiles
+/// are positioned relative to this frame, never to a hard-coded screen slot.
+func discordWindowFrame(_ app: AXUIElement) -> CGRect? {
+    guard let win = (axAttr(app, kAXWindowsAttribute as String) as? [AXUIElement])?.first,
+          let p = axPoint(win, kAXPositionAttribute as String),
+          let s = axSize(win, kAXSizeAttribute as String) else { return nil }
+    return CGRect(origin: p, size: s)
+}
+
+/// True when the call-dock share button is green (streaming). The button is a
+/// 44x44 rounded square; sample its center so window position does not matter.
+func shareButtonIsGreen(at p: CGPoint) -> Bool {
+    let path = NSTemporaryDirectory() + "native-share-pixel.png"
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    proc.arguments = ["-x", "-R", "\(Int(p.x) - 10),\(Int(p.y) - 10),20,20", path]
+    do { try proc.run() } catch { return false }
+    proc.waitUntilExit()
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
+          let data = image.dataProvider?.data,
+          let ptr = CFDataGetBytePtr(data) else { return false }
+    let bpp = image.bitsPerPixel / 8
+    let bpr = image.bytesPerRow
+    var green = 0, n = 0
+    for y in 0..<image.height {
+        for x in 0..<image.width {
+            let o = y * bpr + x * bpp
+            let r = Int(ptr[o]), g = Int(ptr[o + 1]), b = Int(ptr[o + 2])
+            if g > 100 && g > r + 30 && g > b + 20 { green += 1 }
+            n += 1
+        }
+    }
+    return n > 0 && green * 100 / n >= 20
+}
+
+/// OCR the screen for a string. Discord's picker tiles are not exposed through
+/// the AX tree, so the tile label is the only reliable, position-independent
+/// way to select the right source. `rect` restricts the search (screen points).
+func ocrFindText(_ needle: String, in rect: CGRect? = nil) -> CGPoint? {
+    let path = NSTemporaryDirectory() + "native-share-ocr.png"
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    p.arguments = ["-x", path]
+    do { try p.run() } catch { return nil }
+    p.waitUntilExit()
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.usesLanguageCorrection = false
+    req.recognitionLanguages = ["fr-FR", "en-US"]
+    do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([req]) } catch { return nil }
+    let scale = NSScreen.main?.backingScaleFactor ?? 2
+    for obs in req.results ?? [] {
+        guard let c = obs.topCandidates(1).first else { continue }
+        guard c.string.localizedCaseInsensitiveContains(needle) else { continue }
+        let b = obs.boundingBox
+        let px = b.midX * CGFloat(image.width)
+        let py = (1 - b.midY) * CGFloat(image.height)
+        let pt = CGPoint(x: px / scale, y: py / scale)
+        if let r = rect, !r.contains(pt) { continue }
+        return pt
+    }
+    return nil
 }
 
 /// Climb a few parents looking for a button with this description.
@@ -243,10 +312,25 @@ final class Focus {
         if previous == nil { previous = NSWorkspace.shared.frontmostApplication }
     }
 
+    func ensureVLCFront() {
+        osaActivate(bundleID: "org.videolan.vlc", name: "VLC")
+        usleep(220_000)
+    }
+
     func ensureDiscordFront() {
         capture()
         osaActivate(bundleID: "com.hnc.Discord", name: "Discord")
         usleep(220_000)
+        // Activating the app is not enough when another window floats above it
+        // (Chrome, Telegram, VLC). Raise the Discord window explicitly.
+        if let pid = discordPid() {
+            let app = AXUIElementCreateApplication(pid)
+            if let win = (axAttr(app, kAXWindowsAttribute as String) as? [AXUIElement])?.first {
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }
+        }
+        usleep(120_000)
         changed = true
     }
 
@@ -269,8 +353,22 @@ func vlcWindow() -> (app: AXUIElement, win: AXUIElement, pid: pid_t)? {
     return (app, win, pid)
 }
 
+func vlcWindows() -> (app: AXUIElement, wins: [AXUIElement], pid: pid_t)? {
+    guard let pid = vlcPid() else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    guard let wins = axAttr(app, kAXWindowsAttribute as String) as? [AXUIElement], !wins.isEmpty else {
+        return nil
+    }
+    return (app, wins, pid)
+}
+
 func placeVLC(_ win: AXUIElement) {
     AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+    // Make this the frontmost VLC window: Discord's picker lists the most
+    // recently active window first, and VLC can hold several video windows.
+    AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+    AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(win, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     var pt = CGPoint(x: 560, y: 480)
     var sz = CGSize(width: 480, height: 300)
     if let pv = AXValueCreate(.cgPoint, &pt) {
@@ -286,41 +384,41 @@ func prepareVLC(video: String) -> [String: Any] {
     var info: [String: Any] = ["video": video, "filename": name]
     let start = elapsed()
 
-    // Fast path: VLC already plays this file → no relaunch, no wait.
-    if let v = vlcWindow() {
-        let title = axStr(v.win, kAXTitleAttribute as String)
-        if title.contains(name) {
-            let wasMinimized = (axAttr(v.win, kAXMinimizedAttribute as String) as? Bool) ?? false
-            placeVLC(v.win)
-            info["ok"] = true
-            info["action"] = "already-playing"
-            info["pid"] = Int(v.pid)
-            info["title"] = title
-            info["wasMinimized"] = wasMinimized
-            info["minimized"] = false
-            info["positioned"] = true
-            info["elapsedMs"] = elapsed() - start
-            return info
-        }
+    // Fast path: a VLC window already plays this file. Pick that exact window
+    // among all VLC windows and raise it: VLC can hold several videos at once,
+    // and the picker lists the frontmost one first.
+    if let v = vlcWindows(),
+       let win = v.wins.first(where: { axStr($0, kAXTitleAttribute as String).contains(name) }) {
+        let title = axStr(win, kAXTitleAttribute as String)
+        let wasMinimized = (axAttr(win, kAXMinimizedAttribute as String) as? Bool) ?? false
+        placeVLC(win)
+        info["ok"] = true
+        info["action"] = "already-playing"
+        info["pid"] = Int(v.pid)
+        info["title"] = title
+        info["wasMinimized"] = wasMinimized
+        info["minimized"] = false
+        info["positioned"] = true
+        info["elapsedMs"] = elapsed() - start
+        return info
     }
 
     runOpen(video)
 
     let deadline = Date().addingTimeInterval(7)
     while Date() < deadline {
-        if let v = vlcWindow() {
-            let title = axStr(v.win, kAXTitleAttribute as String)
-            placeVLC(v.win)
-            if title.contains(name) {
-                info["ok"] = true
-                info["action"] = "launched"
-                info["pid"] = Int(v.pid)
-                info["title"] = title
-                info["minimized"] = false
-                info["positioned"] = true
-                info["elapsedMs"] = elapsed() - start
-                return info
-            }
+        if let v = vlcWindows(),
+           let win = v.wins.first(where: { axStr($0, kAXTitleAttribute as String).contains(name) }) {
+            let title = axStr(win, kAXTitleAttribute as String)
+            placeVLC(win)
+            info["ok"] = true
+            info["action"] = "launched"
+            info["pid"] = Int(v.pid)
+            info["title"] = title
+            info["minimized"] = false
+            info["positioned"] = true
+            info["elapsedMs"] = elapsed() - start
+            return info
         }
         usleep(120_000)
     }
@@ -334,48 +432,34 @@ func prepareVLC(video: String) -> [String: Any] {
 
 // MARK: - Discord state
 
-/// Fast dock inspection: hit-test the known button slots first.
+/// Fast dock inspection. The call dock is anchored to the bottom-left of the
+/// Discord window: the screen-share button is the second of four buttons.
+/// Compute it from the window frame so moving/resizing Discord cannot break it.
 func dockState(_ app: AXUIElement) -> (streaming: Bool, share: Hit?, via: String) {
-    // Fast: hit-test a narrow strip along the call dock. Button positions shift
-    // with the call layout, so scan instead of trusting one fixed point.
-    if let win = (axAttr(app, kAXWindowsAttribute as String) as? [AXUIElement])?.first,
-       let p = axPoint(win, kAXPositionAttribute as String),
-       let s = axSize(win, kAXSizeAttribute as String) {
-        let bottomY = p.y + s.height - 40
-        var x = p.x + 420
-        while x <= p.x + s.width - 120 {
-            if let el = elementAt(app, x, bottomY) {
-                if let b = buttonAncestor(el, desc: "Partage ton écran") {
-                    return (false, b, "hit-test")
-                }
-                if buttonAncestor(el, desc: "Arrêter de streamer") != nil {
-                    return (true, nil, "hit-test")
-                }
-            }
-            x += 28
+    guard let frame = discordWindowFrame(app) else { return (false, nil, "miss") }
+    let sharePoint = CGPoint(x: frame.minX + 126, y: frame.maxY - 86)
+
+    if let el = elementAt(app, sharePoint.x, sharePoint.y) {
+        if let b = buttonAncestor(el, desc: "Partage ton écran") {
+            return (false, b, "geometry")
         }
-        if let el = elementAt(app, 298, 742), buttonAncestor(el, desc: "Arrêter de streamer") != nil {
-            return (true, nil, "hit-test")
+        if buttonAncestor(el, desc: "Arrêter de streamer") != nil {
+            return (true, nil, "geometry")
         }
     }
 
-    // Fallback: the original fixed slots.
-    let points = [
-        CGPoint(x: 765, y: 891),
-        CGPoint(x: 765, y: 884),
-        CGPoint(x: 298, y: 742),
-    ]
-    for p in points {
-        if let el = elementAt(app, p.x, p.y) {
-            if let b = buttonAncestor(el, desc: "Partage ton écran") {
-                return (false, b, "hit-test")
-            }
-            if buttonAncestor(el, desc: "Arrêter de streamer") != nil {
-                return (true, nil, "hit-test")
-            }
-        }
-    }
-    return (false, nil, "miss")
+    // Discord's Electron AX tree is often opaque. The geometry is authoritative:
+    // return a synthetic hit so the caller can click the real screen point.
+    let win = (axAttr(app, kAXWindowsAttribute as String) as? [AXUIElement])?.first ?? app
+    let synthetic = Hit(
+        el: win,
+        role: "AXButton",
+        title: "Partage ton écran",
+        desc: "Partage ton écran",
+        center: sharePoint,
+        size: CGSize(width: 44, height: 44)
+    )
+    return (false, synthetic, "geometry")
 }
 
 func hitStopButton(_ app: AXUIElement) -> Hit? {
@@ -488,6 +572,10 @@ func emit(_ report: [String: Any], code: Int32) -> Never {
 func share(video: String) -> [String: Any] {
     var report: [String: Any] = ["action": "share", "video": video]
     var timings: [String: Int] = [:]
+    // The physical mouse must not move the cursor while the helper clicks the
+    // Discord UI. Re-associate on every exit path.
+    CGAssociateMouseAndMouseCursorPosition(0)
+    defer { CGAssociateMouseAndMouseCursorPosition(1) }
     Focus.shared.capture()
 
     let vlcStart = elapsed()
@@ -502,6 +590,10 @@ func share(video: String) -> [String: Any] {
         return report
     }
 
+    // Make VLC the most recently active window. Discord's source picker lists
+    // the most recent window first, so the VLC tile lands in the first slot.
+    Focus.shared.ensureVLCFront()
+
     guard let pid = discordPid() else {
         report["ok"] = false
         report["error"] = "discord-not-running"
@@ -513,7 +605,8 @@ func share(video: String) -> [String: Any] {
     let root = (axAttr(app, kAXWindowsAttribute as String) as? [AXUIElement])?.first ?? app
     report["discord"] = ["pid": Int(pid)]
 
-    // 1. Fast state.
+    // 1. Fast state. Discord must be front for a real (non-Command) click.
+    Focus.shared.ensureDiscordFront()
     let stateStart = elapsed()
     var state = dockState(app)
     if state.share == nil && !state.streaming {
@@ -572,37 +665,30 @@ func share(video: String) -> [String: Any] {
         }
     }
     let clickStart = elapsed()
-    click(btn.center, cmd: true)
+    click(btn.center, cmd: false)
     shareInfo["clicked"] = true
     report["shareButton"] = shareInfo
     timings["shareClickMs"] = elapsed() - clickStart
 
-    // 4. Wait for the picker tile (hit-test the two visible tile slots first).
+    // 4. Discord lists the most recently active window first. VLC was activated
+    // immediately before Discord, so its tile is the first (top-left) slot.
+    // The picker is centered on the Discord window; for the 1250x891 layout the
+    // first tile sits at (-237, -216) from the window center. This is relative
+    // to the window, so moving Discord cannot break the click.
     let tileStart = elapsed()
     var tile: Hit?
-    var tileMode = "hit-test"
-    let tileDeadline = Date().addingTimeInterval(2.6)
-    while Date() < tileDeadline {
-        usleep(110_000)
-        for pt in [CGPoint(x: 421, y: 346), CGPoint(x: 421, y: 611)] {
-            if let el = elementAt(app, pt.x, pt.y) {
-                if let h = hitFrom(el), h.role == "AXButton", h.title.contains(video) && h.size.width > 200 {
-                    tile = h
-                    break
-                }
-                if let b = buttonAncestor(el, desc: ""), b.title.contains(video), b.size.width > 200 {
-                    tile = b
-                    break
-                }
-            }
-        }
-        if tile != nil { break }
-        if let t = findTile(root, name: (video as NSString).lastPathComponent) {
-            tile = t
-            tileMode = "ax-walk"
-            break
-        }
+    let tileMode = "first-slot"
+    let filename = (video as NSString).lastPathComponent
+    guard let frame = discordWindowFrame(app) else {
+        report["ok"] = false
+        report["error"] = "discord-window-missing"
+        timings["totalMs"] = elapsed()
+        report["timings"] = timings
+        return report
     }
+    usleep(700_000)
+    let firstTile = CGPoint(x: frame.midX - 237, y: frame.midY - 216)
+    tile = Hit(el: root, role: "AXButton", title: filename, desc: "", center: firstTile, size: CGSize(width: 300, height: 200))
     timings["tileMs"] = elapsed() - tileStart
 
     guard var tileHit = tile else {
@@ -634,24 +720,23 @@ func share(video: String) -> [String: Any] {
             tileInfo["y"] = Int(tileHit.center.y)
         }
     }
-    click(tileHit.center, cmd: true)
+    click(tileHit.center, cmd: false)
     tileInfo["clicked"] = true
     report["tile"] = tileInfo
 
-    // 5. Verify.
+    // 5. Verify. The share button turns green while streaming; also accept the
+    // AX stop button when Discord exposes it.
     let verifyStart = elapsed()
     var streaming = false
     var attempts = 0
-    for _ in 0..<12 {
+    let sharePoint = CGPoint(x: frame.minX + 126, y: frame.maxY - 86)
+    for _ in 0..<10 {
         attempts += 1
-        usleep(110_000)
-        if dockState(app).streaming {
+        usleep(180_000)
+        if shareButtonIsGreen(at: sharePoint) || dockState(app).streaming || findButton(root, desc: "Arrêter de streamer") != nil {
             streaming = true
             break
         }
-    }
-    if !streaming {
-        streaming = findButton(root, desc: "Arrêter de streamer") != nil
     }
     timings["verifyMs"] = elapsed() - verifyStart
     report["verify"] = ["streaming": streaming, "attempts": attempts, "stopButton": streaming]
