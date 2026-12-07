@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LANGUAGE_VOICES, TONES } from './config.mjs';
+import { LANGUAGE_VOICES, TONES, findVoice } from './config.mjs';
 import { log } from './log.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -16,8 +16,12 @@ export class Tts {
   }
 
   resolveVoice(opts) {
-    if (opts.voice && opts.voice.includes('-')) return opts.voice;
-    if (opts.voice && opts.voice !== 'elia' && LANGUAGE_VOICES[opts.voice]) return LANGUAGE_VOICES[opts.voice];
+    if (opts.voice) {
+      const catalog = findVoice(opts.voice);
+      if (catalog) return catalog.id;
+      if (opts.voice.includes('-')) return opts.voice;
+      if (opts.voice !== 'elia' && LANGUAGE_VOICES[opts.voice]) return LANGUAGE_VOICES[opts.voice];
+    }
     const language = opts.language || this.cfg.language || 'fr';
     return LANGUAGE_VOICES[language] || LANGUAGE_VOICES.fr;
   }

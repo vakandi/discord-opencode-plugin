@@ -40,10 +40,18 @@ Full design and trade-offs: [PLAN.md](PLAN.md).
 - `/voice-team-start [size|off]` — join and start the live conversation with team mode; size
   defaults to 2 (minimum 2), `off` starts without a team.
 - `/voice-reset-agent` — TUI picker: lists every OpenCode agent and sets the voice wake name.
+  Selecting an agent also applies its **per-server** bot nickname and avatar: a photo from
+  `data/avatars/<agent>.png` if present, otherwise a generated colored initials avatar
+  (`refund-ops` → `RO`, `gilfoyle` → `GIL`). The change is scoped to the guild, not the bot's
+  global application icon; details in [`data/avatars/README.md`](data/avatars/README.md).
 
-Agent tools: `voice_speak`, `discord_show`, `voice_status`, `voice_join`, `voice_leave`,
-`voice_listen`, `voice_language`, `voice_team`, `voice_context`, `discord_golive`,
-`discord_soundboard`.
+Agent tools: `voice_speak`, `voice_list`, `voice_set_voice`, `discord_show`, `voice_status`,
+`voice_join`, `voice_leave`, `voice_listen`, `voice_language`, `voice_team`, `voice_context`,
+`discord_golive`, `discord_soundboard`.
+
+At voice start, the first system prompt tells the agent to call `voice_list` (voices with id,
+name, gender and language), then `voice_set_voice` to keep one for the session. `voice_speak`
+uses that session voice by default; an explicit `voice` argument overrides it for one sentence.
 
 `discord_show` posts a photo or video in the session's text channel and deletes it after the
 requested delay (5–600 s). It requires an active voice connection; it is how the bot shows
@@ -147,7 +155,7 @@ Daemon logs: `~/.opencode/discord-voice/daemon.log`.
 - Segmentation: `test/vad.test.mjs` feeds a synthetic utterance through the energy VAD and
   asserts at least one partial, exactly one final turn, speaker identity and channel.
 - Transcript: live/wake/off, stop phrases, speaker objects and partial events are unit-tested
-  (21 tests pass, including the team-mode config/route test).
+  (37 tests, including team-mode, generated-avatar and identity-route tests).
 - TTS: edge-tts streaming produces the first MP3 byte after 1.6-2.0 s for a short sentence,
   total 1.9-2.8 s. `voice_speak` starts playback on the first chunk.
 - Daemon HTTP: `/health`, token auth, `/status`, plugin autostart verified.

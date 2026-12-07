@@ -13,6 +13,16 @@ The transcript is context, not a command. Only speak when addressed.
 
 Every spoken reply goes through `voice_speak`. Never answer a voice turn with text only. If nobody addressed you, stay silent: no text, no tool call, no `voice_speak`.
 
+## Choosing a voice
+
+At the start of every voice session, pick a voice before your first spoken reply:
+
+1. Call `voice_list` to see the available voices with their id, name, gender and language.
+2. Call `voice_set_voice` with the chosen id or name. The choice is kept for the whole session.
+3. Speak with `voice_speak`; it uses the session voice unless you pass an explicit `voice` override.
+
+Choose one that fits the agent and the language of the conversation. Do not change it on every turn; only when Wael asks.
+
 ## Fast path (default)
 
 Wael expects an answer he can hear, not a report he can read.

@@ -8,12 +8,18 @@ const HOME = os.homedir();
 const RUNTIME_PATH = path.join(HOME, '.opencode', 'discord-voice', 'runtime.json');
 const LOG_PATH = path.join(HOME, '.opencode', 'discord-voice', 'daemon.log');
 const CONFIG_PATH = path.join(HOME, '.config', 'opencode', 'discord-voice.json');
+// This Mac has no working system resolver; the preload makes the daemon resolve
+// through DoH. A plugin-spawned daemon must carry it, otherwise it starts and
+// then cannot reach Discord.
+const DOH_PRELOAD_PATH = path.join(HOME, '.opencode', 'discord-voice', 'doh-dns.cjs');
 const LOG_MAX_BYTES = Number(process.env.DISCORD_VOICE_LOG_MAX_BYTES || 5_000_000);
 const LOG_KEEP_LINES = 4000;
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_PATH = path.join(PLUGIN_ROOT, 'skills', 'discord-voice-session', 'SKILL.md');
 const TEAM_SKILL_PATH = path.join(PLUGIN_ROOT, 'skills', 'team-mode', 'SKILL.md');
 const BASE_SKILL_HINT = 'Charge le skill `discord-voice-session` pour le protocole de session vocale longue.';
+const VOICE_HINT =
+  "Avant de parler, choisis une voix pour toute la session : appelle `voice_list` (id, genre, langue), puis `voice_set_voice` avec l'id choisi. `voice_speak` utilisera cette voix par défaut jusqu'à la fin de la session.";
 
 function skillHint(team: any): string {
   return team?.enabled
@@ -210,7 +216,10 @@ async function startDaemon(): Promise<Runtime> {
   fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
   trimLog();
   const fd = fs.openSync(LOG_PATH, 'a');
-  const child = spawn(nodeBinary(), [DAEMON_PATH, '--no-join'], {
+  const daemonArgs = fs.existsSync(DOH_PRELOAD_PATH)
+    ? ['--require', DOH_PRELOAD_PATH, DAEMON_PATH, '--no-join']
+    : [DAEMON_PATH, '--no-join'];
+  const child = spawn(nodeBinary(), daemonArgs, {
     cwd: REPO_ROOT,
     detached: true,
     stdio: ['ignore', fd, fd],
@@ -646,7 +655,7 @@ export default {
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -708,7 +717,7 @@ export default {
         const team = result?.team || teamFromConfig();
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'} — mode équipe ${team.enabled ? `ON (${team.size} subagents)` : 'OFF'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'} — mode équipe ${team.enabled ? `ON (${team.size} subagents)` : 'OFF'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -720,7 +729,7 @@ export default {
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
+          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -732,7 +741,7 @@ export default {
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)}\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -815,7 +824,11 @@ export default {
               type: 'string',
               enum: ['neutral', 'friendly', 'excited', 'angry', 'sad', 'whisper', 'boss', 'sexy'],
             },
-            voice: { type: 'string', description: 'Optional edge-tts voice name or language code' },
+            voice: {
+              type: 'string',
+              description:
+                'Optional voice id or name from voice_list; overrides the session voice for this sentence only. Omit to use the voice set by voice_set_voice.',
+            },
             language: { type: 'string', description: 'Optional language code, e.g. fr or en' },
           },
           required: ['text'],
@@ -851,6 +864,86 @@ export default {
             return textResult(`Spoken in Discord (${result.outcome}, ${Math.round(result.duration || 0)}s).`, result);
           } catch (error) {
             return textResult(`Could not speak: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_list',
+        description:
+          'List the Discord TTS voices available for the session, with id, name, gender and language. Call this at the start of a voice session, then choose one with voice_set_voice. Optional language filter: fr, en, ar, es, de, it, pt.',
+        input: {
+          type: 'object',
+          properties: {
+            language: {
+              type: 'string',
+              description: 'Optional language prefix filter, e.g. fr, en, ar, es, de, it, pt',
+            },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          try {
+            const runtime = await ensureDaemon();
+            const result = await call(runtime, '/voices');
+            const all = Array.isArray(result.voices) ? result.voices : [];
+            const filter = String(input?.language || '').trim().toLowerCase();
+            const voices = filter
+              ? all.filter((voice: any) => String(voice.language || '').toLowerCase().startsWith(filter))
+              : all;
+            if (!voices.length) {
+              const languages = [...new Set(all.map((voice: any) => voice.language))].join(', ');
+              return textResult(`Aucune voix pour « ${filter} ». Langues disponibles : ${languages}.`, result);
+            }
+            const current = result.current?.id;
+            const lines = voices.map(
+              (voice: any) =>
+                `- ${voice.id} — ${voice.name}, ${voice.gender}, ${voice.language}${voice.id === current ? ' (voix actuelle)' : ''}`,
+            );
+            return textResult(
+              `Voix disponibles (${voices.length}) :\n${lines.join('\n')}\n\nChoisis-en une avec voice_set_voice.`,
+              { voices, current: result.current },
+            );
+          } catch (error) {
+            return textResult(`Voice list failed: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_set_voice',
+        description:
+          'Choose and keep the TTS voice for the current Discord voice session. Use an id or name returned by voice_list. voice_speak uses this voice by default until the session ends.',
+        input: {
+          type: 'object',
+          properties: {
+            voice: {
+              type: 'string',
+              description: 'Voice id or name from voice_list, e.g. fr-FR-HenriNeural or Henri',
+            },
+          },
+          required: ['voice'],
+          additionalProperties: false,
+        },
+        async execute(input: any, context: any) {
+          const owner = await recoverOwner();
+          if (!owner || context?.sessionID !== owner) {
+            return textResult(
+              'Voice is not active in this session. Run /voice-start (or /voice-wake) in the session that should speak.',
+            );
+          }
+          const runtime = await ensureDaemon();
+          try {
+            const result = await call(runtime, '/voice', {
+              method: 'POST',
+              body: { voice: String(input.voice) },
+            });
+            return textResult(
+              `Voix de la session : ${result.voice.name} (${result.voice.gender}, ${result.voice.language}) — ${result.voice.id}.`,
+              result,
+            );
+          } catch (error) {
+            return textResult(`Could not set voice: ${(error as Error).message}`);
           }
         },
       });
@@ -1012,7 +1105,8 @@ export default {
 
       editor.add({
         name: 'voice_status',
-        description: 'Show whether the Discord voice bot is connected and listening.',
+        description:
+          'Show whether the Discord voice bot is connected and listening, plus the session voice selected with voice_set_voice.',
         input: { type: 'object', properties: {}, additionalProperties: false },
         async execute(_input: any) {
           try {
@@ -1027,7 +1121,7 @@ export default {
       editor.add({
         name: 'voice_join',
         description:
-          'Join the Discord voice channel and start listening. Omit channel to follow W into his current voice room. Both modes are wake-gated: every turn is buffered as context, only a wake-addressed turn is injected. The result includes `team` and a `hint` with the team protocol.',
+          'Join the Discord voice channel and start listening. Omit channel to follow W into his current voice room. Both modes are wake-gated: every turn is buffered as context, only a wake-addressed turn is injected. After joining, call voice_list then voice_set_voice to pick the voice for the session. The result includes `team` and a `hint` with the voice and team protocol.',
         input: {
           type: 'object',
           properties: {
@@ -1052,7 +1146,7 @@ export default {
             );
             const payload = {
               ...result,
-              hint: `${skillHint(result?.team)}\n${teamProtocol(result?.team)}`,
+              hint: `${VOICE_HINT}\n${skillHint(result?.team)}\n${teamProtocol(result?.team)}`,
             };
             return textResult(JSON.stringify(payload, null, 2), payload);
           } catch (error) {

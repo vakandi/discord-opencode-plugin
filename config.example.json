@@ -43,5 +43,13 @@
     "voice": "elia",
     "tone": "friendly"
   },
+  "identities": {
+    "gilfoyle": {
+      "nick": "Gilfoyle"
+    },
+    "refund-ops": {
+      "nick": "Refund Ops"
+    }
+  },
   "wakeAliases": []
 }

@@ -21,9 +21,10 @@ All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
   used for both the start/wake system prompt and the injected turns (index.ts:411).
 - 8 server commands: `voice-start`, `voice-stop`, `voice-status`, `voice-language`, `voice-team-start`,
   `voice-wake`, and the aliases `start`/`stop` (index.ts:515–622). `tui.tsx` adds the
-  `/voice-reset-agent` TUI command. 12 tools: `voice_speak`,
+  `/voice-reset-agent` TUI command. 14 tools: `voice_speak`, `voice_list`, `voice_set_voice`,
   `discord_show`, `voice_status`, `voice_join`, `voice_leave`, `voice_listen`, `voice_language`,
-  `voice_team`, `voice_set_agent`, `voice_context`, `discord_golive`, `discord_soundboard` (index.ts:680–1040).
+  `voice_team`, `voice_set_agent`, `voice_context`, `discord_golive`, `discord_soundboard`
+  (index.ts).
 - Team mode is a daemon-owned setting (`teamMode`, `teamSize`) returned as `team` by `/start`
   and `/status`; `/voice-team-start [size|off]` and `voice_team` write it through `POST /team`,
   then the command joins voice exactly like `/voice-start`.
@@ -57,6 +58,9 @@ All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
 - `/voice-reset-agent` is a **TUI** command in `tui.tsx` (registered in `cli.json`), not the
   server plugin. It opens `DialogSelect` with every host agent and writes the choice through
   `POST /agent`; the server-side `voice_set_agent` tool applies it too, without rejoining voice.
+  Both `/start` and `/agent` now also apply the agent's **per-guild** nickname and avatar
+  (`guild.members.editMe`): a photo from `data/avatars/<agent>.png` or a generated colored
+  initials avatar. Cosmetic and non-blocking; a 403 on Change Nickname does not stop the join.
 - `teamProtocol()` (index.ts:27–42) is appended to every start/wake system prompt and to the
   `voice_join` result `hint`. It forces the OpenCode mapping (`subagent` with `background:true`;
   resume with `sessionID`) because the global `team-mode` skill is written for Devin.

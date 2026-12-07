@@ -1,7 +1,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { log, error } from './log.mjs';
-import { loadConfig, saveConfig } from './config.mjs';
+import { VOICE_CATALOG, findVoice, loadConfig, saveConfig } from './config.mjs';
 
 function send(res, status, body, headers = {}) {
   const payload = JSON.stringify(body);
@@ -145,6 +145,38 @@ export class HttpApi {
       });
     }
 
+    // The voice catalog is static and safe to read without an active session:
+    // the agent needs it before it can choose. `current` is the session voice
+    // selected through POST /voice (null when the agent still uses the default).
+    if (url.pathname === '/voices' && method === 'GET') {
+      return send(res, 200, {
+        ok: true,
+        voices: VOICE_CATALOG,
+        current: this.transcript.voice,
+      });
+    }
+
+    // Pin the TTS voice for the live session. The id is canonicalized through
+    // the catalog, so "Henri" and "fr-FR-HenriNeural" select the same tested
+    // voice. The selection lives in Transcript and is cleared by /start and
+    // /stop; it is never written to the global config.
+    if (url.pathname === '/voice' && method === 'POST') {
+      const body = await readBody(req);
+      const requested = body.voice ?? body.id ?? body.name;
+      if (!requested) return send(res, 400, { ok: false, error: 'voice required' });
+      const found = findVoice(requested);
+      if (!found) {
+        return send(res, 400, {
+          ok: false,
+          error: `unknown voice: ${String(requested)}`,
+          voices: VOICE_CATALOG.map((voice) => voice.id),
+        });
+      }
+      this.transcript.setVoice(found);
+      log(`voice selected ${found.id}`);
+      return send(res, 200, { ok: true, voice: found, current: found });
+    }
+
     // Team mode is persisted in the same config as the language: the plugin
     // and the daemon must agree after a restart, so /team writes the file and
     // updates the live cfg. Size is floored at 2 (the minimum viable team)
@@ -185,11 +217,13 @@ export class HttpApi {
       if (Array.isArray(live.wakeAliases)) this.cfg.wakeAliases = live.wakeAliases;
       this.transcript.setWakeNames([agent, ...(this.cfg.wakeAliases || [])]);
       log(`wake agent=${agent} names=${this.transcript.wakeNames.join(',')}`);
+      const identity = await this.voice.applyIdentity(agent);
       return send(res, 200, {
         ok: true,
         wakeName: this.transcript.wakeName,
         wakeNames: this.transcript.wakeNames,
         owner: this.transcript.owner,
+        identity,
       });
     }
 
@@ -217,7 +251,14 @@ export class HttpApi {
       await this.voice.start(channel);
       this.voice.setListen(true);
       this.transcript.setOwner(sessionID);
+      // A new session must choose its voice again; the previous session's
+      // selection must not leak into it.
+      this.transcript.setVoice(null);
       this.transcript.setMode(mode);
+      // Apply the per-agent guild avatar + nickname once the target guild is
+      // resolved by voice.start(). Cosmetic only: never blocks the join.
+      const agentName = body.agent ? String(body.agent) : this.transcript.wakeNames?.[0] || this.transcript.wakeName;
+      const identity = await this.voice.applyIdentity(agentName);
       log(`start owner=${sessionID || 'none'} mode=${mode} wake=${this.transcript.wakeName || 'none'}`);
       return send(res, 200, {
         ok: true,
@@ -226,6 +267,7 @@ export class HttpApi {
         transcript: this.transcript.status(),
         voice: this.voice.status(),
         team: { enabled: this.cfg.teamMode, size: this.cfg.teamSize },
+        identity,
       });
     }
 

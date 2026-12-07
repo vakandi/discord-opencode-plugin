@@ -22,6 +22,7 @@ discord-opencode-plugin/
 ├── daemon/          Node 24 sidecar — gateway, VAD, wake, TTS, local HTTP/SSE
 ├── asr-server/      Rust Metal ASR (transcribe-cpp, Parakeet Ultra)
 ├── bin/ + lib/      npm CLI (install/upgrade/status/doctor) + internals
+├── data/avatars/    per-agent bot photos; generated initials fallback when absent
 ├── web/             Next.js landing page, static export -> web/out
 ├── test/            node:test suites (transcript, vad, channel)
 ├── config.example.json   tracked mirror; real config outside the repo
@@ -45,6 +46,7 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 | Dynamic wake word (agent name, variants, first-sound guard) | `daemon/src/transcript.mjs`, `daemon/src/http.mjs` (`/start`), `plugin/src/index.ts` (`start`) |
 | Agent voice protocol | `plugin/skills/discord-voice-session/SKILL.md` |
 | Team mode (ON/OFF, subagent protocol, mailbox) | `plugin/skills/team-mode/SKILL.md`, `daemon/src/http.mjs` (`/team`), `plugin/src/index.ts` (`teamProtocol`) |
+| Per-agent guild identity (nickname + per-server avatar) | `daemon/src/identity.mjs`, `data/avatars/`, `daemon/src/http.mjs` (`/start`, `/agent`) |
 | ASR client, partial/final decode (no external fallback) | `daemon/src/asr.mjs` |
 | Photo/video display, timed delete (`discord_show`) | `daemon/src/show.mjs` |
 | Native Discord Go Live, VLC + Accessibility (`discord_golive`) | `tools/native-share/`, `plugin/src/index.ts` (`goliveSummary`, `runCommand`) |

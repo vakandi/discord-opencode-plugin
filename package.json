@@ -35,6 +35,7 @@
     "plugin/skills/",
     "tui.tsx",
     "tools/",
+    "data/",
     "daemon/src/",
     "daemon/scripts/edge_stream.py",
     "asr-server/Cargo.toml",

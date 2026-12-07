@@ -170,6 +170,10 @@ export class Transcript extends EventEmitter {
     this.cfg = cfg;
     this.mode = 'off'; // off | wake | live
     this.owner = null; // OpenCode sessionID that explicitly started voice
+    // TTS voice chosen for this session through voice_set_voice. It is an
+    // entry from VOICE_CATALOG, not a global config: /voice-start clears it so
+    // the agent picks a voice again, and /voice-stop clears it with the mode.
+    this.voice = null;
     this.buffer = [];
     this.notes = [];
     this.pending = [];
@@ -236,6 +240,7 @@ export class Transcript extends EventEmitter {
       this.pendingWake = false;
       this.pendingWakeAt = 0;
       this.owner = null;
+      this.voice = null;
       this.flush('mode-off');
       this.buffer = [];
       this.notes = [];
@@ -251,6 +256,13 @@ export class Transcript extends EventEmitter {
     this.owner = next;
     log(`transcript owner=${next || 'none'}`);
     this.emit('mode', { mode: this.mode, owner: this.owner });
+  }
+
+  setVoice(voice) {
+    this.voice = voice
+      ? { id: voice.id, name: voice.name, gender: voice.gender, language: voice.language }
+      : null;
+    log(`transcript voice=${this.voice?.id || 'default'}`);
   }
 
   normalize(text) {
@@ -493,6 +505,7 @@ export class Transcript extends EventEmitter {
     return {
       mode: this.mode,
       owner: this.owner,
+      voice: this.voice,
       wakeName: this.wakeName,
       wakeNames: this.wakeNames,
       wakeVariants: this.wakeVariants.length,

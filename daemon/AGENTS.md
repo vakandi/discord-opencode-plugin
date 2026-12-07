@@ -9,6 +9,7 @@ pure ESM (`.mjs`), no TypeScript.
 |---|---|---|
 | `src/index.mjs` | `main()` | entrypoint, singleton guard, runtime token, signal handling |
 | `src/voice.mjs` | `Voice` | join, multi-guild target resolution, permissions, receive, VAD, playback |
+| `src/identity.mjs` | — | per-guild bot nickname/avatar by agent, generated initials PNG fallback |
 | `src/transcript.mjs` | `Transcript extends EventEmitter` | live/wake/off, wake match, turn batching, bounded buffer + notes |
 | `src/asr.mjs` | `Asr` | spawn/health-check asr-server, `/transcribe` (no external fallback) |
 | `src/show.mjs` | `Show` | post a photo/video in a text channel, delete it after N seconds |
@@ -20,9 +21,12 @@ pure ESM (`.mjs`), no TypeScript.
 ## HTTP API (`127.0.0.1` only)
 - Public: `GET /health` (pid/uptime/asr state — singleton probe).
 - Token-gated (`x-token` or `Authorization: Bearer`, timing-safe): `GET /status`,
-  `GET /transcript`, `GET /events` (SSE; `?claim=1` marks a claim-capable subscriber),
-  `POST /start`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/team`, `/agent`, `/speak`, `/show`,
+  `GET /transcript`, `GET /voices`, `GET /events` (SSE; `?claim=1` marks a claim-capable subscriber),
+  `POST /start`, `/voice`, `/claim`, `/stop`, `/listen`, `/mode`, `/language`, `/team`, `/agent`, `/speak`, `/show`,
   `GET /soundboard`, `POST /soundboard`. 1 MB body cap. Errors `{"ok":false,"error"}`.
+- `GET /voices` returns the curated catalog (`id`, `name`, `gender`, `language`) and the current
+  session voice; `POST /voice {voice}` canonicalizes an id or name and pins it to
+  `transcript.voice`. `/start` and `/stop` clear it, so every session chooses again.
 - Soundboard: `GET /soundboard` returns `{sounds,premiumTier,maxSounds}`; `POST /soundboard
   {sound}` plays in the connected channel. Slots are 8/24/36/48 by boost tier. There is no
   create/delete/clear route: sounds are managed by a human-run script, never by the agent.
@@ -34,7 +38,13 @@ pure ESM (`.mjs`), no TypeScript.
 - `/agent` accepts `{agent}` and rewrites the live wake names to `[agent, ...wakeAliases]`
   without leaving or joining voice. It reloads `wakeAliases` from the config first. Used by
   `/voice-reset-agent` when W switches OpenCode agents mid-session.
-  `/language` persists to the user config via `saveConfig`.
+- `/start` and `/agent` also call `voice.applyIdentity(agent)`: Discord "Modify Current Member"
+  (`guild.members.editMe`) sets the bot's **per-guild** nickname and avatar. Photos come from
+  `data/avatars/<agent>.{png,jpg,jpeg,gif}`; without one, `identity.mjs` renders a colored
+  128×128 initials PNG (`gilfoyle` → GIL, `refund-ops` → RO, `job-hunter-ch-lu` → JHC). The
+  response carries `identity`; permission/rate-limit failures are reported, never fatal. The
+  avatar is skipped when the source bytes and the live guild avatar are unchanged.
+- `/language` persists to the user config via `saveConfig`.
 - `/start` with no `channel` passes `undefined` on purpose: `Voice.resolveTarget` follows W into
   his current voice room in any mutual guild, then falls back to the configured/occupied channel.
   An explicit channel is searched across all mutual guilds (configured guild first).

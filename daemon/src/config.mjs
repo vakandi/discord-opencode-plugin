@@ -43,6 +43,66 @@ export const LANGUAGE_VOICES = {
   ru: 'ru-RU-SvetlanaNeural',
 };
 
+// Curated edge-tts voices exposed to the agent through GET /voices. Every id
+// below was synthesized successfully on this machine. `gender` is what the
+// agent uses to pick a voice that fits the session; `language` is the full
+// locale so a filter on `fr` or `en` still works. Unknown edge voices are
+// still accepted by Tts.resolveVoice when they contain a dash, but the agent
+// gets this list as the supported, tested surface.
+export const VOICE_CATALOG = [
+  // French (France)
+  { id: 'fr-FR-DeniseNeural', name: 'Denise', gender: 'female', language: 'fr-FR' },
+  { id: 'fr-FR-HenriNeural', name: 'Henri', gender: 'male', language: 'fr-FR' },
+  { id: 'fr-FR-YvetteNeural', name: 'Yvette', gender: 'female', language: 'fr-FR' },
+  { id: 'fr-FR-YvesNeural', name: 'Yves', gender: 'male', language: 'fr-FR' },
+  { id: 'fr-FR-RemyMultilingualNeural', name: 'Remy', gender: 'male', language: 'fr-FR' },
+  { id: 'fr-FR-VivienneMultilingualNeural', name: 'Vivienne', gender: 'female', language: 'fr-FR' },
+  // French (Canada, Belgium, Switzerland)
+  { id: 'fr-CA-SylvieNeural', name: 'Sylvie', gender: 'female', language: 'fr-CA' },
+  { id: 'fr-CA-AntoineNeural', name: 'Antoine', gender: 'male', language: 'fr-CA' },
+  { id: 'fr-CA-JeanNeural', name: 'Jean', gender: 'male', language: 'fr-CA' },
+  { id: 'fr-CA-ThierryNeural', name: 'Thierry', gender: 'male', language: 'fr-CA' },
+  { id: 'fr-BE-CharlineNeural', name: 'Charline', gender: 'female', language: 'fr-BE' },
+  { id: 'fr-BE-GerardNeural', name: 'Gerard', gender: 'male', language: 'fr-BE' },
+  { id: 'fr-CH-ArianeNeural', name: 'Ariane', gender: 'female', language: 'fr-CH' },
+  { id: 'fr-CH-FabriceNeural', name: 'Fabrice', gender: 'male', language: 'fr-CH' },
+  // English
+  { id: 'en-US-AriaNeural', name: 'Aria', gender: 'female', language: 'en-US' },
+  { id: 'en-US-JennyNeural', name: 'Jenny', gender: 'female', language: 'en-US' },
+  { id: 'en-US-GuyNeural', name: 'Guy', gender: 'male', language: 'en-US' },
+  { id: 'en-GB-SoniaNeural', name: 'Sonia', gender: 'female', language: 'en-GB' },
+  { id: 'en-GB-RyanNeural', name: 'Ryan', gender: 'male', language: 'en-GB' },
+  // Arabic
+  { id: 'ar-MA-MounaNeural', name: 'Mouna', gender: 'female', language: 'ar-MA' },
+  { id: 'ar-MA-JamalNeural', name: 'Jamal', gender: 'male', language: 'ar-MA' },
+  { id: 'ar-SA-ZariyahNeural', name: 'Zariyah', gender: 'female', language: 'ar-SA' },
+  { id: 'ar-SA-HamedNeural', name: 'Hamed', gender: 'male', language: 'ar-SA' },
+  // Spanish, German, Italian, Portuguese
+  { id: 'es-ES-ElviraNeural', name: 'Elvira', gender: 'female', language: 'es-ES' },
+  { id: 'es-ES-AlvaroNeural', name: 'Alvaro', gender: 'male', language: 'es-ES' },
+  { id: 'de-DE-KatjaNeural', name: 'Katja', gender: 'female', language: 'de-DE' },
+  { id: 'de-DE-ConradNeural', name: 'Conrad', gender: 'male', language: 'de-DE' },
+  { id: 'it-IT-ElsaNeural', name: 'Elsa', gender: 'female', language: 'it-IT' },
+  { id: 'it-IT-DiegoNeural', name: 'Diego', gender: 'male', language: 'it-IT' },
+  { id: 'pt-PT-DuarteNeural', name: 'Duarte', gender: 'male', language: 'pt-PT' },
+  { id: 'pt-BR-FranciscaNeural', name: 'Francisca', gender: 'female', language: 'pt-BR' },
+  { id: 'pt-BR-AntonioNeural', name: 'Antonio', gender: 'male', language: 'pt-BR' },
+];
+
+const VOICE_INDEX = new Map();
+for (const voice of VOICE_CATALOG) {
+  VOICE_INDEX.set(voice.id.toLowerCase(), voice);
+  VOICE_INDEX.set(voice.name.toLowerCase(), voice);
+}
+
+// Accept an exact edge id ("fr-FR-HenriNeural") or a catalog name ("Henri").
+// Returns the canonical catalog entry, or null. The agent-facing tool uses
+// this so a short name cannot silently select the language default.
+export function findVoice(input) {
+  const key = String(input || '').trim().toLowerCase();
+  return key ? VOICE_INDEX.get(key) || null : null;
+}
+
 export const TONES = {
   neutral: { rate: '+0%', pitch: '+0Hz' },
   friendly: { rate: '+5%', pitch: '+2Hz' },
@@ -96,6 +156,11 @@ const DEFAULTS = {
     maxBytes: 8_000_000,
   },
   tts: { voice: 'elia', tone: 'friendly' },
+  // Per-agent bot identity in the guild: nickname + avatar. Photos are read
+  // from <repo>/data/avatars/<agent>.{png,jpg,jpeg,gif}; when no photo
+  // exists the daemon generates a colored initials avatar. An entry here can
+  // override the nickname (and optionally point at another avatar file).
+  identities: {},
 };
 
 function deepMerge(base, patch) {

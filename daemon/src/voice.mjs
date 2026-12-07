@@ -15,6 +15,7 @@ import {
 import prism from 'prism-media';
 import { log, error } from './log.mjs';
 import { OWNER_ID } from './config.mjs';
+import { applyIdentityToGuild } from './identity.mjs';
 
 const MIN_BYTES_PER_MS = 32; // 16 kHz mono s16le = 32 bytes per ms
 const FRAME_BYTES = 640; // 20 ms at 16 kHz mono s16le
@@ -249,6 +250,23 @@ export class Voice {
     }
     log(`discord logged in as ${this.client.user.tag} (${this.client.guilds.cache.size} guilds)`);
     return this.client;
+  }
+
+  // Apply the selected agent's per-guild nickname and avatar. This is a
+  // best-effort cosmetic step: a missing permission or a Discord rate limit
+  // must never prevent voice from working.
+  async applyIdentity(agent) {
+    const name = String(agent || '').trim();
+    if (!name) return { ok: true, skipped: 'no-agent' };
+    try {
+      if (!this.client?.isReady?.()) await this.login();
+      const guild = this.guild || this.client?.guilds?.cache?.first?.() || null;
+      if (!guild) return { ok: false, error: 'no guild' };
+      return await applyIdentityToGuild(guild, this.cfg, name);
+    } catch (err) {
+      error(`identity ${name}: ${err.message}`);
+      return { ok: false, error: err.message };
+    }
   }
 
   async start(channelSpec) {
@@ -603,9 +621,16 @@ export class Voice {
     if (!this.connection) throw new Error('not connected to voice');
     const clean = String(text || '').trim();
     if (!clean) throw new Error('empty text');
-    if (!this.tts.streamAvailable?.()) return this.speakFile(clean, opts);
+    // A per-call voice wins; otherwise use the voice chosen for this session
+    // with voice_set_voice; otherwise Tts falls back to the language default.
+    const resolved = {
+      ...opts,
+      voice: opts.voice || this.transcript.voice?.id,
+      language: opts.language || this.cfg.language,
+    };
+    if (!this.tts.streamAvailable?.()) return this.speakFile(clean, resolved);
 
-    const synth = this.tts.stream(clean, { ...opts, language: opts.language || this.cfg.language });
+    const synth = this.tts.stream(clean, resolved);
     const ttsProc = synth.proc;
     let stderr = '';
     ttsProc.stderr.on('data', (chunk) => {
