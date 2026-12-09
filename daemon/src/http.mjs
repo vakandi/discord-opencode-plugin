@@ -57,6 +57,11 @@ export class HttpApi {
     this.clients = new Set();
     this.claimClients = new Set();
     this.claimed = new Set();
+    // Owner of the live session, qualified by the plugin instance that ran
+    // /voice-start. Turns are routed ONLY to that instance; null = legacy
+    // (fall back to today's broadcast-to-claimers).
+    this.ownerPid = null;
+    this.ownerInstance = null;
     this.heartbeat = null;
     this.startedAt = Date.now();
     this.onTurn = (turn) => this.broadcast({ type: 'turn', turn });
@@ -69,9 +74,26 @@ export class HttpApi {
     let clients = this.clients;
     if (event.type === 'turn') {
       if (this.claimClients.size) {
-        // Claim-capable subscribers: every instance sees the turn, but the
-        // daemon's /claim endpoint lets exactly one of them inject it.
-        clients = this.claimClients;
+        // Route the turn to the ONE plugin instance that ran /voice-start.
+        // Superseded setup() instances in the same process keep their SSE
+        // sockets, but they must never see (or claim) a turn again.
+        const all = [...this.claimClients];
+        let picked = this.ownerInstance
+          ? all.filter((c) => c.__ownerInstance === this.ownerInstance)
+          : [];
+        // Hot reload: the owner instance is gone but the same process is still
+        // the session host — fall back to same PID, then to the newest.
+        if (!picked.length && this.ownerPid) {
+          // Owner instance was disposed by a hot reload, but the same process
+          // still hosts the session: deliver to its NEWEST connection only.
+          const same = all.filter((c) => c.__ownerPid === this.ownerPid);
+          picked = same.length ? [same[same.length - 1]] : [];
+        }
+        if (!picked.length && !this.ownerInstance && !this.ownerPid) {
+          picked = all; // legacy: no registration info, keep old behaviour
+        }
+        if (!picked.length) picked = all.length ? [all[all.length - 1]] : [];
+        clients = new Set(picked);
       } else {
         // Transitional: an older plugin instance is still connected without
         // ?claim=1. Send the turn to the newest client only, so N stale
@@ -124,7 +146,14 @@ export class HttpApi {
       });
       res.write(': connected\n\n');
       this.clients.add(res);
-      if (url.searchParams.get('claim') === '1') this.claimClients.add(res);
+      if (url.searchParams.get('claim') === '1') {
+        // Tag the subscriber with the process/instance that opened it, so
+        // broadcast() can target only the owner instance.
+        res.__ownerPid = Number(url.searchParams.get('pid')) || null;
+        res.__ownerInstance = url.searchParams.get('instance') || null;
+        this.claimClients.add(res);
+        log(`events open pid=${res.__ownerPid || 'none'} instance=${res.__ownerInstance || 'none'}`);
+      }
       req.on('close', () => {
         this.clients.delete(res);
         this.claimClients.delete(res);
@@ -263,6 +292,9 @@ export class HttpApi {
       await this.voice.start(channel);
       this.voice.setListen(true);
       this.transcript.setOwner(sessionID);
+      // Record which plugin instance owns this session so turns go to it alone.
+      this.ownerPid = body.pid ? Number(body.pid) : null;
+      this.ownerInstance = body.instance ? String(body.instance) : null;
       // A new session must choose its voice again; the previous session's
       // selection must not leak into it.
       this.transcript.setVoice(null);

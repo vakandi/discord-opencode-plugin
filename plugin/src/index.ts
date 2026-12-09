@@ -410,6 +410,9 @@ export default {
     const logTimer = setInterval(trimLog, 5 * 60_000);
     (logTimer as any).unref?.();
     let pinnedSession: string | null = null;
+    // Unique per setup() instance: OpenCode re-evaluates the plugin per request
+    // inside one shared process, so PID alone cannot tell the instances apart.
+    const instanceId = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const seen = new Set<string>();
     let disposed = false;
     let abort: AbortController | null = null;
@@ -485,7 +488,14 @@ export default {
         const runtime = await ensureDaemon();
         const result = await call(runtime, '/start', {
           method: 'POST',
-          body: { channel, mode, sessionID: pinnedSession, agent: selected || undefined },
+          body: {
+            channel,
+            mode,
+            sessionID: pinnedSession,
+            agent: selected || undefined,
+            pid: process.pid,
+            instance: instanceId,
+          },
         });
         // A daemon started before the team-mode route existed does not return
         // `team`. Fall back to the config file (or the ON/2 default) so the
@@ -674,10 +684,13 @@ export default {
         abort = new AbortController();
         try {
           const runtime = await ensureDaemon();
-          const res = await fetch(`http://127.0.0.1:${runtime.port}/events?claim=1`, {
-            headers: { 'x-token': runtime.token },
-            signal: abort.signal,
-          });
+          const res = await fetch(
+            `http://127.0.0.1:${runtime.port}/events?claim=1&pid=${process.pid}&instance=${encodeURIComponent(instanceId)}`,
+            {
+              headers: { 'x-token': runtime.token },
+              signal: abort.signal,
+            },
+          );
           if (!res.ok || !res.body) throw new Error(`events HTTP ${res.status}`);
           backoff = 1000;
           const reader = res.body.getReader();
