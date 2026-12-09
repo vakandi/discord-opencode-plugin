@@ -22,7 +22,16 @@ test('voice catalog has unique ids, valid genders and both French genders', () =
   const ids = new Set();
   const names = new Set();
   for (const voice of VOICE_CATALOG) {
-    assert.match(voice.id, /^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$/);
+    // Two engines share this catalog: edge-tts neural ids and Chatterbox
+    // zero-shot clones (`engine: 'chatterbox'`, a wav reference + knobs).
+    if (voice.engine === 'chatterbox') {
+      assert.match(voice.id, /^clone-[a-z0-9-]+$/);
+      assert.match(voice.reference, /\.wav$/);
+      assert.equal(typeof voice.exaggeration, 'number');
+      assert.equal(typeof voice.cfgWeight, 'number');
+    } else {
+      assert.match(voice.id, /^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$/);
+    }
     assert.match(voice.language, /^[a-z]{2}-[A-Z]{2}$/);
     assert.ok(['female', 'male'].includes(voice.gender), `${voice.id} gender`);
     assert.ok(voice.name.length >= 2, `${voice.id} name`);
@@ -34,6 +43,16 @@ test('voice catalog has unique ids, valid genders and both French genders', () =
   const french = VOICE_CATALOG.filter((voice) => voice.language.startsWith('fr-'));
   assert.ok(french.some((voice) => voice.gender === 'female'));
   assert.ok(french.some((voice) => voice.gender === 'male'));
+});
+
+test('Tts routes clone catalog entries away from edge-tts', () => {
+  const tts = new Tts({ language: 'fr', tts: { tone: 'friendly' }, ttsClone: {} });
+  assert.equal(tts.isCloneVoice('clone-paul-bettany'), true);
+  assert.equal(tts.isCloneVoice('Bettany'), true);
+  assert.equal(tts.isCloneVoice('clone-benedict-cumberbatch'), true);
+  assert.equal(tts.isCloneVoice('fr-FR-HenriNeural'), false);
+  assert.equal(tts.isCloneVoice('Henri'), false);
+  assert.throws(() => tts.stream('bonjour', { voice: 'Bettany' }), /not streamable/);
 });
 
 test('findVoice accepts an exact id, a short name and rejects unknown input', () => {

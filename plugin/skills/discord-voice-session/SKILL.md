@@ -101,6 +101,14 @@ Examples:
 - Good: "Le deploy est passé, le service répond en deux cents millisecondes."
 - Bad: "J'ai lancé `git push` puis `ssh`, le log montre `HTTP 200` sur `/health` et le commit `a1b2c3` est en tête."
 
+## Never interrupt, never monologue
+
+- **Never talk over a human.** `voice_speak` already waits for a silence gap (up to `speakWaitMs`, 15 s by default) and plays your audio inside that gap. If it still returns a block, no gap came before the deadline: do not spam retries; wait for the silence to come back, then call `voice_speak` again.
+- **Ask before a long answer.** More than two sentences, or more than ~15-20 seconds of speech, is a speech, not a reply. Ask first — "Je peux te dire un truc ? T'as un moment ?" or "J'ai trois points, je te les dis ?" — then wait for the go.
+- **One fact, one sentence.** In a channel with several people, no monologue. Say the one useful sentence; give the rest only if someone asks.
+- **If you are cut off, stop.** Do not resume with a long block when the person finishes. Ask when they are ready to hear you.
+- **Why:** a long speech takes minutes in voice and bothers everyone in the channel.
+
 ## Meeting memory (hours-long sessions)
 
 A long meeting produces hours of transcript. Do not keep re-reading it. Keep a compact notes file:
@@ -129,7 +137,7 @@ The daemon also keeps a bounded in-memory context and an `IMPORTANT NOTES` block
 
 ## Tools
 
-- `voice_speak` — the only speech path. Text goes in, audio goes out.
+- `voice_speak` — the only speech path. Text goes in, audio goes out. If anyone is in the VAD tracker (an utterance is open, even during its silence hangover), the tool stays waiting: it holds the call up to `speakWaitMs` (15 s by default, per-call override `waitMs`) until the tracker is empty for `speakGapMs`, then plays your audio in that gap (`ok:true`, `waitedMs`). Only if no gap comes before the deadline does it return `ok:false`, `blocked:"human-speaking"` — do not spam it, wait for the silence and call it again. If a human produces `bargeInMs` (1 s) of actually voiced speech while you are already talking, your audio is cut: a cough or a short "yep" does NOT count. The tool returns `ok:false`, `blocked:"human-interrupted"`, `heardMs` (how much audio was played before the cut) and `humanSpokeMs` (their voiced speaking time). Wait for silence, then call it again.
 - `discord_show` — show a photo, screenshot, clip or video in the Discord text channel. Use it whenever the answer is visual instead of describing it in words: pass a local `path` or an https `url`, a short `caption`, and `durationSeconds` (5–600). The message is deleted automatically after that delay. It requires the voice session to be joined: if it returns "not in a voice channel", call `voice_join` first. The bot cannot start a real Discord screen share (Go Live is client-only), so this message is the way Elia shows media.
 - `voice_context` — read the recent transcript if you need exact wording.
 - `voice_status` — connection, mode, buffer, ASR state.
@@ -145,7 +153,9 @@ The normal rules still apply. No external send, deploy, DNS change, deletion, pu
 
 ## Failure modes
 
-- **`voice_speak` returns "idle, 0s" but you hear nothing.** The duration field is null for streaming, so `0s` is not proof. Check `voice_status` and the daemon log. If the log shows `barge-in by ...`, the TTS was cut off; ask Wael to stay silent for the test.
+- **`voice_speak` returns "j'ai attendu N s sans trouver de trou de silence".** A human kept the floor for the whole waiting window; nothing was played. Do not force it and do not spam retries: wait for the pause, then call `voice_speak` again. If they keep talking, stay silent instead of talking over them.
+- **`voice_speak` returns "ton audio a été coupé après N s".** You were talking and a human took the floor after ~1 s of actually voiced speech (`bargeInMs`): the daemon cut your audio. A cough or a brief "yep" does not count — only voiced speech since the playback started. `heardMs` is how much they heard of you, `humanSpokeMs` how long they had been speaking. Do not resume the cut sentence immediately: wait for silence, then say the useful part again — shorter.
+- **`voice_speak` returns "idle, 0s" but you hear nothing.** The duration field is null for streaming, so `0s` is not proof. Check `voice_status` and the daemon log. If the log shows `interrupted by ...`, a human took the floor and the tool result carries `heardMs`; ask Wael to stay silent for the test.
 - **No audio at all.** Check that the bot is not server-muted, that the voice connection is ready, and that the channel is the one Wael is in.
 - **Transcript stops.** Check `voice_status.asr.mode` and the daemon log. If the mode is `none`, the local ASR server is not built or not running: transcription is off, no fallback exists — tell Wael to run `npm run build:asr` and restart the daemon.
 - **`discord_show` says "not in a voice channel".** The bot is not connected: join with `voice_join` (or `/voice-start`) before showing media. If it says a permission is missing, name the exact permission and channel; do not retry blindly.

@@ -174,7 +174,16 @@ export class HttpApi {
       }
       this.transcript.setVoice(found);
       log(`voice selected ${found.id}`);
-      return send(res, 200, { ok: true, voice: found, current: found });
+      // A clone voice costs a model load on its first sentence: warm it now,
+      // in the background, so the first thing the agent says is not delayed.
+      let warming = false;
+      if (found.engine === 'chatterbox' && this.voice?.tts?.warmClone) {
+        warming = true;
+        this.voice.tts
+          .warmClone(found)
+          .catch((err) => error(`clone warm ${found.id}: ${err.message}`));
+      }
+      return send(res, 200, { ok: true, voice: found, current: found, warming });
     }
 
     // Team mode is persisted in the same config as the language: the plugin
@@ -288,10 +297,41 @@ export class HttpApi {
     }
 
     if (url.pathname === '/stop' && method === 'POST') {
-      this.transcript.setOwner(null);
-      this.transcript.setMode('off');
-      await this.voice.leave();
-      return send(res, 200, { ok: true, voice: this.voice.status() });
+      const body = await readBody(req);
+      const wantsMedia = body.media === true;
+      const wantsTts = body.tts === true;
+      // Backwards compatible full stop: an empty body (voice_leave) or an
+      // explicit {all:true} leaves the channel exactly as before.
+      const wantsAll = body.all === true || (!wantsMedia && !wantsTts);
+      if (wantsAll) {
+        this.transcript.setOwner(null);
+        this.transcript.setMode('off');
+        await this.voice.leave();
+        return send(res, 200, { ok: true, stopped: 'all', voice: this.voice.status() });
+      }
+      const result = { ok: true, stopped: 'partial' };
+      if (wantsMedia) result.media = this.voice.stopMedia('stop-request');
+      if (wantsTts) {
+        result.tts = this.voice.stopTts
+          ? this.voice.stopTts('stop-request')
+          : { ok: true, stopped: false };
+      }
+      result.voice = this.voice.status();
+      return send(res, 200, result);
+    }
+
+    // Play music / arbitrary audio in the channel the bot is already in.
+    // Exactly one of query, url or file is required. Resolution through
+    // yt-dlp can take 10-20 s; the daemon answers once the track is playing
+    // and its metadata is known, not when it ends.
+    if (url.pathname === '/play' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const result = await this.voice.playMedia(body);
+        return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
     }
 
     if (url.pathname === '/listen' && method === 'POST') {
@@ -362,11 +402,69 @@ export class HttpApi {
     if (url.pathname === '/speak' && method === 'POST') {
       const body = await readBody(req);
       if (!body.text) return send(res, 400, { ok: false, error: 'text required' });
+      // Turn-taking: when a human is in the VAD tracker (even under the
+      // humanSpeakingMs threshold, in the hangover of an utterance), do not
+      // fail the call. Wait (up to cfg.speakWaitMs, per-call override
+      // body.waitMs) for a hole where nobody is in the tracker for
+      // cfg.speakGapMs, then speak in that hole. Only the deadline returns
+      // blocked:"human-speaking"; an aborted HTTP client stops the wait
+      // through the AbortController.
+      let waitedMs = 0;
+      // Wait on ANY tracker entry, not only one past humanSpeakingMs: an
+      // entry still in its silence hangover means an utterance is open, and
+      // speaking now would start the bot inside the human's sentence.
+      const speaker = this.voice.humanSpeaking?.() || this.voice.currentSpeaker?.() || null;
+      if (speaker) {
+        const configured = Number(this.cfg.speakWaitMs ?? 15000);
+        const requested = body.waitMs === undefined ? configured : Number(body.waitMs);
+        const waitMs = Number.isFinite(requested)
+          ? Math.min(60_000, Math.max(0, requested))
+          : Math.max(0, Number.isFinite(configured) ? configured : 15000);
+        const configuredGap = Number(this.cfg.speakGapMs ?? 500);
+        const gapMs = Math.min(10_000, Math.max(0, Number.isFinite(configuredGap) ? configuredGap : 500));
+        const controller = new AbortController();
+        const onClose = () => controller.abort();
+        res.once('close', onClose);
+        let wait = { cleared: false, waitedMs: 0, speaker };
+        if (typeof this.voice.waitForGap === 'function') {
+          wait = await this.voice.waitForGap({ maxMs: waitMs, gapMs, signal: controller.signal });
+        }
+        res.off('close', onClose);
+        waitedMs = Math.round(wait.waitedMs || 0);
+        // The plugin went away (timeout, reload): nobody is listening for this
+        // response, and speaking now would play audio with no tool call alive.
+        if (controller.signal.aborted) return;
+        if (!wait.cleared) {
+          const still = this.voice.humanSpeaking?.() || wait.speaker || speaker;
+          const name = still?.name || 'Quelqu’un';
+          const seconds = Math.round((still?.durationMs || 0) / 1000);
+          const waitedLabel = waitedMs >= 1000 ? `${Math.round(waitedMs / 1000)} s` : `${waitedMs} ms`;
+          return send(res, 200, {
+            ok: false,
+            blocked: 'human-speaking',
+            speaker: still ? { id: still.userId ?? still.id ?? null, name } : null,
+            durationMs: still?.durationMs ?? 0,
+            waitedMs,
+            speakWaitMs: waitMs,
+            // Nothing was played: the guard runs before the first TTS chunk.
+            heardMs: 0,
+            humanSpokeMs: still?.durationMs ?? 0,
+            message:
+              waitMs > 0
+                ? `${name} parle depuis ${seconds} s — j’ai attendu ${waitedLabel} sans trouver de trou de silence. Rappelle voice_speak quand le silence revient.`
+                : `${name} parle depuis ${seconds} s — attends la fin puis rappelle voice_speak.`,
+          });
+        }
+      }
+      // voice.speak() resolves only when the audio reached Idle OR a human
+      // interrupted it. Waiting here is what lets the response carry heardMs
+      // instead of a premature "ok". The TTS idle wait has its own timeout.
       const result = await this.voice.speak(body.text, {
         tone: body.tone,
         voice: body.voice,
         language: body.language,
       });
+      if (waitedMs) result.waitedMs = waitedMs;
       return send(res, 200, result);
     }
 
@@ -386,6 +484,7 @@ export class HttpApi {
     this.transcript.on('turn', this.onTurn);
     this.transcript.on('partial', this.onPartial);
     this.transcript.on('mode', this.onMode);
+    this.voice.onPresence = (presence) => this.broadcast({ type: 'presence', presence });
     this.server = http.createServer((req, res) => {
       this.handle(req, res).catch((err) => {
         error(`http ${req.method} ${req.url}: ${err.stack || err.message}`);
@@ -425,6 +524,7 @@ export class HttpApi {
     this.transcript.off('turn', this.onTurn);
     this.transcript.off('partial', this.onPartial);
     this.transcript.off('mode', this.onMode);
+    this.voice.onPresence = null;
     if (!this.server) return;
     await new Promise((resolve) => this.server.close(resolve));
   }

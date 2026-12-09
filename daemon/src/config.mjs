@@ -87,6 +87,32 @@ export const VOICE_CATALOG = [
   { id: 'pt-PT-DuarteNeural', name: 'Duarte', gender: 'male', language: 'pt-PT' },
   { id: 'pt-BR-FranciscaNeural', name: 'Francisca', gender: 'female', language: 'pt-BR' },
   { id: 'pt-BR-AntonioNeural', name: 'Antonio', gender: 'male', language: 'pt-BR' },
+  // Zero-shot clones (Chatterbox). `engine: 'chatterbox'` routes synthesis to
+  // daemon/scripts/clone_server.py instead of edge-tts; `reference` is a wav
+  // under data/voices, and `language` is what the model is asked to speak.
+  // Cloned voices are not streamable: Voice.speak uses the file path.
+  {
+    id: 'clone-paul-bettany',
+    name: 'Bettany',
+    gender: 'male',
+    language: 'en-GB',
+    engine: 'chatterbox',
+    reference: 'paul-bettany.wav',
+    exaggeration: 0.45,
+    cfgWeight: 0.4,
+    temperature: 0.75,
+  },
+  {
+    id: 'clone-benedict-cumberbatch',
+    name: 'Sherlock EN',
+    gender: 'male',
+    language: 'en-GB',
+    engine: 'chatterbox',
+    reference: 'benedict-cumberbatch.wav',
+    exaggeration: 0.4,
+    cfgWeight: 0.45,
+    temperature: 0.75,
+  },
 ];
 
 const VOICE_INDEX = new Map();
@@ -114,12 +140,33 @@ export const TONES = {
   sexy: { rate: '-8%', pitch: '-1Hz' },
 };
 
-const DEFAULTS = {
+// Exported so tests can guard the shipped defaults (e.g. the utterance
+// hangover must tolerate a natural mid-sentence pause).
+export const DEFAULTS = {
   guildId: process.env.DISCORD_VOICE_GUILD_ID || '',
   ownerId: '',
   channel: '',
   autoJoin: false,
   bargeIn: true,
+  // A human takes the floor only after this much REAL voiced speech since the
+  // playback started: a cough, a "yep" or any micro-sound below bargeInMs
+  // never cuts the bot. Measured on voiced VAD frames, not wall-clock time,
+  // and reset at every playback start. Separate from humanSpeakingMs, which
+  // guards a voice_speak call made before the bot talks.
+  bargeInMs: 1000,
+  // A human talking continuously for this long takes the floor: an in-progress
+  // playback is cut and returns heardMs / humanSpokeMs instead of talking over
+  // them. A voice_speak called while someone holds the floor now waits for a
+  // silence gap instead of failing immediately (see speakWaitMs / speakGapMs).
+  humanSpeakingMs: 2000,
+  // Turn-taking wait: when voice_speak is called while a human speaks, the
+  // daemon holds the call for up to speakWaitMs (15 s default) until nobody is
+  // in the VAD tracker for speakGapMs (500 ms, guards against starting between
+  // two words), then plays the audio in that gap. At the deadline it returns
+  // blocked:"human-speaking". 0 disables the wait and restores the immediate
+  // block. Per-call override: POST /speak {waitMs}.
+  speakWaitMs: 15000,
+  speakGapMs: 500,
   // Team mode: the voice agent keeps the main session free and delegates
   // medium/large work to subagents that coordinate through a filesystem
   // mailbox. Default is ON with the minimum viable team (doer + reviewer).
@@ -136,7 +183,13 @@ const DEFAULTS = {
   engagedSeconds: 120,
   turnGapMs: 400,
   minUtteranceMs: 400,
-  silenceMs: 400,
+  // End-of-utterance hangover: how long the VAD must hear silence before it
+  // finalizes the utterance. 1200 ms tolerates a natural pause inside a
+  // sentence (a breath, a "euh", thinking) without cutting the turn; 400 ms
+  // split those pauses into separate turns. Keep it in 1000-1500 ms: longer
+  // delays the final transcript and the answer. `speakGapMs` (turn-taking
+  // wait) sits on top of this value.
+  silenceMs: 1200,
   maxUtteranceSeconds: 28,
   partialEveryMs: 800,
   partialWindowMs: 2500,
@@ -156,6 +209,30 @@ const DEFAULTS = {
     maxBytes: 8_000_000,
   },
   tts: { voice: 'elia', tone: 'friendly' },
+  // Chatterbox clone engine. The server keeps the model warm; the daemon
+  // spawns it on the first clone voice and reuses it across sessions. `python`
+  // points at the venv created by the installer (see daemon/scripts/setup-clones.sh);
+  // `voicesDir` holds the reference wavs named by the catalog entries.
+  ttsClone: {
+    url: 'http://127.0.0.1:8791',
+    python: path.join(HOME, '.opencode', 'chatterbox', 'venv', 'bin', 'python'),
+    script: '',
+    voicesDir: '',
+    timeoutMs: 240000,
+    maxChars: 240,
+  },
+  // Music / arbitrary audio played in the voice channel through yt-dlp and
+  // ffmpeg (voice_play). volume is the default gain (0-2); maxDurationSeconds
+  // stops a track after that many seconds (0 disables the cap). The binary
+  // paths are overridable for tests or a non-Homebrew install.
+  media: {
+    volume: 0.6,
+    maxVolume: 2,
+    maxDurationSeconds: 900,
+    ytdlp: 'yt-dlp',
+    ffmpeg: 'ffmpeg',
+    ffprobe: 'ffprobe',
+  },
   // Per-agent bot identity in the guild: nickname + avatar. Photos are read
   // from <repo>/data/avatars/<agent>.{png,jpg,jpeg,gif}; when no photo
   // exists the daemon generates a colored initials avatar. An entry here can

@@ -23,6 +23,7 @@ discord-opencode-plugin/
 ├── asr-server/      Rust Metal ASR (transcribe-cpp, Parakeet Ultra)
 ├── bin/ + lib/      npm CLI (install/upgrade/status/doctor) + internals
 ├── data/avatars/    per-agent bot photos; generated initials fallback when absent
+├── data/voices/     Chatterbox clone references (repo data, not plugin code)
 ├── web/             Next.js landing page, static export -> web/out
 ├── test/            node:test suites (transcript, vad, channel)
 ├── config.example.json   tracked mirror; real config outside the repo
@@ -91,8 +92,8 @@ drop it. The buffer is bounded by time/entries/chars; important evicted lines mo
 ## ANTI-PATTERNS (THIS PROJECT)
 - **No second TTS path.** Never parse assistant text or auto-speak replies. `voice_speak` is
   the only speech path.
-- **Never segment on Discord `speaking stop`** — it is unreliable under DAVE. Energy VAD with
-  400 ms hangover only.
+- **Never segment on Discord `speaking stop`** — it is unreliable under DAVE. Energy VAD
+  hangover (`silenceMs`, 1200 ms default) only.
 - **Partials never wake the agent.** Only a finished `turn` becomes a prompt.
 - **Never commit the Discord token** or the real config/runtime JSON.
 - **Never load Qwen3-ASR alongside Parakeet** — one model per ASR process.

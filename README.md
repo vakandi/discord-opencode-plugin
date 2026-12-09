@@ -18,9 +18,11 @@ TTS path.
 
 Two listening modes:
 
-- **live** (`/voice-start`, alias `/start`) — every completed human turn is sent to the
-  session after a 400 ms speech gap. While someone is still speaking, a tail window is
-  transcribed every 800 ms as a `partial` event; partials never wake the agent.
+- **live** (`/voice-start`, alias `/start`) — an utterance is considered finished only after
+  `silenceMs` (1200 ms by default) of VAD silence, so a natural pause inside a sentence (a
+  breath, an "euh", thinking) does not split or cut the turn. Completed turns are then
+  aggregated and sent after a `turnGapMs` 400 ms gap. While someone is still speaking, a tail
+  window is transcribed every 800 ms as a `partial` event; partials never wake the agent.
 - **wake** (`/voice-wake`) — chatter stays in a local RAM buffer; saying the wake word flushes
   the last 3 minutes as context and opens a 120 s engagement window. The wake word is the
   agent's name from the session that started voice, plus every alias in `wakeAliases`.
@@ -52,6 +54,79 @@ Agent tools: `voice_speak`, `voice_list`, `voice_set_voice`, `discord_show`, `vo
 At voice start, the first system prompt tells the agent to call `voice_list` (voices with id,
 name, gender and language), then `voice_set_voice` to keep one for the session. `voice_speak`
 uses that session voice by default; an explicit `voice` argument overrides it for one sentence.
+
+Two engines back that catalog: **edge-tts** (streaming, every language) and **Chatterbox
+zero-shot clones** (`engine: 'chatterbox'`, a wav reference in `data/voices/`).
+
+### Cloned voices — repo feature, not plugin code
+
+The clone engine is deliberately **not** shipped inside `plugin/`. The plugin stays a thin
+bridge: it only calls `GET /voices` and `POST /voice` on the daemon. Everything that makes a
+clone work lives in the repo, next to the daemon it belongs to:
+
+- `daemon/scripts/clone_server.py` — long-lived localhost server (127.0.0.1:8791, `X-Token`
+  from `~/.opencode/chatterbox/token`, mode 0600). Loads the Chatterbox model once on MPS and
+  keeps it warm; `POST /synthesize` returns a 24 kHz WAV, `POST /warm` pre-loads the model.
+- `daemon/scripts/setup-clones.sh` — idempotent installer: creates
+  `~/.opencode/chatterbox/venv` with Python 3.11, installs `chatterbox-tts`, writes the shared
+  token. Run it once per machine.
+- `data/voices/` — the reference clips and their own README
+  ([`data/voices/README.md`](data/voices/README.md)): 10–20 s, one speaker, no music, no
+  cross-talk, WAV mono 24 kHz.
+- `daemon/src/config.mjs` — the `VOICE_CATALOG` entry that declares a clone (`engine`,
+  `reference`, `exaggeration`, `cfgWeight`, `temperature`) and the `ttsClone` config block.
+- `daemon/src/tts.mjs` — `Tts.isCloneVoice()` / `synthClone()`; the daemon spawns the server on
+  first use and reuses it across sessions.
+
+How it behaves once a clone is selected with `voice_set_voice`:
+
+- `POST /voice` fires a background `warmClone()`, so the model load happens while the
+  conversation continues instead of on the first sentence (`warming: true` in the response).
+  `/warm` also runs one throwaway sentence: the first MPS generate otherwise pays ~20 s of
+  cold-start kernels, which would land on the first spoken line.
+- Measured on this M5 (MPS, chatterbox-tts 0.1.7, model warm): 1.3 s of audio in 5.7 s,
+  2.6 s in 7.8 s, i.e. ~3–4× realtime. CPU is 2× slower (8.3 s / 15.3 s). Latency grows with
+  the sentence, so keep spoken clone lines short; edge-tts stays the low-latency default.
+- Clone voices are **not streamable** — Chatterbox returns the whole waveform — so
+  `Voice.speak()` routes them to the file playback path. edge-tts keeps the streaming path.
+- The session language wins: English uses `ChatterboxTTS`, anything else loads
+  `ChatterboxMultilingualTTS` on first use (separate download).
+- The first run downloads the weights from Hugging Face (a few GB, cached afterwards); tones
+  (`voice_speak` `tone`) do not apply to clones.
+
+Add a voice without touching the plugin: drop the wav in `data/voices/`, add one
+`VOICE_CATALOG` entry, restart the daemon. The two shipped clones are `clone-paul-bettany`
+(`Bettany`) and `clone-benedict-cumberbatch` (`Sherlock EN`, English only — the multilingual
+engine keeps an English accent on French text, so French stays on the base edge-tts voices).
+
+`voice_speak` enforces turn-taking with the VAD tracker and a waiting window. If anyone is
+still in the tracker — an utterance is open, including its silence hangover — the tool does
+**not** fail at once: the daemon holds the call up to `speakWaitMs` (15000 ms by default) and
+waits for a hole where nobody is in the tracker for `speakGapMs` (500 ms, so the bot does not
+start between two words) — then plays the audio inside that hole and returns `ok:true` with
+`waitedMs`. Waiting on any tracked speaker, not only one past `humanSpeakingMs`, matters: the
+hangover entry is exactly where a bot used to start talking inside a human's sentence. Only if
+the deadline expires while a human still holds the floor does it return `ok:false`,
+`blocked:"human-speaking"`, `speaker`, `durationMs`, `waitedMs`, `heardMs:0` and a message
+naming the speaker. `waitMs` on the tool call overrides the maximum for that call; `0`
+disables the wait and restores the immediate block. If a human produces `bargeInMs` (1000 ms
+by default) of **actually voiced** speech while the bot is talking — counted on VAD-voiced
+frames since the playback started, so a cough or a 200 ms "yep" never reaches it — the daemon
+cuts the bot's audio and returns `ok:false` with `blocked:"human-interrupted"`, `heardMs`
+(audio actually played before the cut) and `humanSpokeMs` (their voiced speaking time). The
+agent waits for silence, then calls it again; it must not spam `voice_speak` on a block.
+
+Turn-taking settings live in `~/.config/opencode/discord-voice.json` and are listed with their
+defaults in `config.example.json`:
+
+- `bargeInMs` (1000) — how much actually voiced speech (VAD frames since the playback
+  started) a human must produce to cut the bot. A cough, a laugh or a short "yep" never cuts.
+- `humanSpeakingMs` (2000) — continuous tracker duration reported as an active floor in the
+  status; the `voice_speak` wait itself triggers on any tracker entry, hangover included.
+- `speakWaitMs` (15000) — how long `voice_speak` holds the call waiting for a silence gap;
+  `0` returns the block immediately.
+- `speakGapMs` (500) — tracker-empty time required before the bot starts, so it does not
+  resume between two words.
 
 `discord_show` posts a photo or video in the session's text channel and deletes it after the
 requested delay (5–600 s). It requires an active voice connection; it is how the bot shows

@@ -21,6 +21,22 @@ const BASE_SKILL_HINT = 'Charge le skill `discord-voice-session` pour le protoco
 const VOICE_HINT =
   "Avant de parler, choisis une voix pour toute la session : appelle `voice_list` (id, genre, langue), puis `voice_set_voice` avec l'id choisi. `voice_speak` utilisera cette voix par défaut jusqu'à la fin de la session.";
 
+// Human-readable roster of the voice channel. Injected in every start message
+// so the agent knows who is in the room before the first turn arrives.
+function peopleLine(members: any): string {
+  const list = Array.isArray(members) ? members : [];
+  if (!list.length) return 'Salon vide pour l’instant (aucun humain connecté).';
+  const names = list.map((member: any) => {
+    const display = member?.displayName || member?.globalName || member?.username || member?.id || 'inconnu';
+    const handle =
+      member?.username && String(display).toLowerCase() !== String(member.username).toLowerCase()
+        ? ` (@${member.username})`
+        : '';
+    return `${display}${handle}`;
+  });
+  return `Humains dans le salon : ${names.join(', ')}.`;
+}
+
 function skillHint(team: any): string {
   return team?.enabled
     ? `${BASE_SKILL_HINT} Mode équipe actif : charge aussi \`team-mode\` et applique son protocole.`
@@ -43,6 +59,7 @@ function teamProtocol(team: any): string {
     'Chaque subagent documente chaque étape dans `status/<nom>.md` et `inbox/lead.md`, et vérifie `inbox/<nom>.md` + `inbox/all.md` à chaque checkpoint.',
     'Standby: une seule commande shell par cycle — `sleep 20; tail -n 12 inbox/<nom>.md; tail -n 12 inbox/all.md`. Rien → re-sleep. Message → répondre, mettre à jour le status, puis re-sleep. Pas de long raisonnement entre deux cycles vides.',
     'Toi, lead : lis `status/*.md` et `inbox/lead.md` avant de répondre sur l’avancement ; le dossier équipe est ta source.',
+    'Le message de démarrage liste les humains présents ; des messages système signalent ensuite chaque arrivée ou départ. C’est du contexte, pas un appel : ne parle que si on te nomme.',
     'Ne bloque jamais la voix : les réponses vocales passent avant le travail long.',
   ].join('\n');
 }
@@ -581,6 +598,47 @@ export default {
       await injectTurn(owner, turn);
     };
 
+    // Channel presence: the agent must know who arrives and who leaves during
+    // a long session, without waiting for a wake-addressed turn to reveal it.
+    // Presence is informational only — it never authorises speaking.
+    const onPresence = async (presence: any) => {
+      const id = presence?.id ? `presence-${presence.id}` : null;
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      if (seen.size > 300) {
+        for (const entry of seen) {
+          seen.delete(entry);
+          if (seen.size <= 200) break;
+        }
+      }
+      const changes = Array.isArray(presence.changes) ? presence.changes : [];
+      if (!changes.length) return;
+      const owner = await recoverOwner();
+      if (!owner) return;
+      // Same arbitration as turns: one instance injects, the others drop it.
+      try {
+        const runtime = await ensureDaemon();
+        const claim = await call(runtime, '/claim', { method: 'POST', body: { id } });
+        if (!claim?.claimed) return;
+      } catch (error) {
+        log('presence claim failed', (error as Error).message);
+        return;
+      }
+      const moved = changes
+        .map((change: any) => `${speakerLabel(change?.user)} a ${change?.action === 'join' ? 'rejoint' : 'quitté'}`)
+        .join(' ; ');
+      const text = [
+        `[Système] Vocal Discord — ${moved}.`,
+        `${peopleLine(presence.members)}`,
+        'Aucune action requise : ne parle que si on t’appelle par ton nom.',
+      ].join('\n');
+      try {
+        await ctx.session.prompt({ sessionID: owner, text, delivery: 'steer' });
+      } catch (error) {
+        log('presence inject failed', (error as Error).message);
+      }
+    };
+
     const streamEvents = async () => {
       let backoff = 1000;
       while (!disposed) {
@@ -609,6 +667,7 @@ export default {
               try {
                 const event = JSON.parse(line.slice(5).trim());
                 if (event.type === 'turn') await onTurn(event.turn as Turn);
+                else if (event.type === 'presence') await onPresence(event.presence);
                 else if (event.type === 'partial') {
                   const partial = event.partial || {};
                   log('partial', partial.name || '', (partial.text || '').slice(0, 90));
@@ -655,7 +714,7 @@ export default {
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${peopleLine(result?.voice?.members)} ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -717,7 +776,7 @@ export default {
         const team = result?.team || teamFromConfig();
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'} — mode équipe ${team.enabled ? `ON (${team.size} subagents)` : 'OFF'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'} — mode équipe ${team.enabled ? `ON (${team.size} subagents)` : 'OFF'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${peopleLine(result?.voice?.members)} ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -729,7 +788,7 @@ export default {
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
+          text: `[Système] Écoute vocale Discord en mode wake word dans ${result?.voice?.channelName || 'le salon'}. Réagis quand on dit « ${wake} », avec voice_speak. ${peopleLine(result?.voice?.members)} ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -741,7 +800,7 @@ export default {
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
-          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
+          text: `[Système] Session vocale Discord démarrée dans ${result?.voice?.channelName || 'le salon'}. Toutes les paroles sont enregistrées ; je n’interviens que quand on m’appelle par « ${wake} », avec voice_speak. ${peopleLine(result?.voice?.members)} ${skillHint(team)} ${VOICE_HINT}\n${teamProtocol(team)}`,
           delivery: 'steer',
         });
       });
@@ -815,7 +874,7 @@ export default {
       editor.add({
         name: 'voice_speak',
         description:
-          'Speak a sentence in the Discord voice channel. Use this for every spoken reply. The text must be written for the ear, short and natural.',
+          'Speak a sentence in the Discord voice channel. Use this for every spoken reply. The text must be written for the ear, short and natural. If anyone is in the VAD tracker (an utterance is open, even during its silence hangover), the tool stays waiting: it holds the call up to speakWaitMs (15 s by default) until the tracker is empty for speakGapMs, then plays your audio in that gap. Only if no gap comes before the deadline does it return ok:false with blocked:"human-speaking" (speaker, durationMs, waitedMs) — then do not spam it, wait for silence and call voice_speak again. If a human produces bargeInMs (1 s) of actually voiced speech while you are talking, your audio is cut — a cough or a short "yep" does not count. The tool then returns ok:false with blocked:"human-interrupted", heardMs (audio actually played before the cut) and humanSpokeMs (their voiced speaking time): do not retry at once, wait for silence, then call voice_speak again.',
         input: {
           type: 'object',
           properties: {
@@ -830,6 +889,11 @@ export default {
                 'Optional voice id or name from voice_list; overrides the session voice for this sentence only. Omit to use the voice set by voice_set_voice.',
             },
             language: { type: 'string', description: 'Optional language code, e.g. fr or en' },
+            waitMs: {
+              type: 'number',
+              description:
+                'Optional maximum wait in ms when a human is speaking (default: daemon speakWaitMs, 15000; max 60000). The tool waits for a silence gap and speaks in it. 0 disables the wait and returns the block immediately.',
+            },
           },
           required: ['text'],
           additionalProperties: false,
@@ -847,6 +911,13 @@ export default {
           }
           const runtime = await ensureDaemon();
           try {
+            // The daemon may hold the call in the turn-taking wait before TTS
+            // starts: budget the wait maximum on top of the playback estimate
+            // plus a margin, or the HTTP client would abort before the gap is
+            // found. With no explicit waitMs, 30 s covers the daemon default
+            // (speakWaitMs 15 s) with room for a busy channel; an explicit
+            // waitMs always wins so a longer configured wait still fits.
+            const waitBudget = input.waitMs === undefined ? 30_000 : Math.max(0, Number(input.waitMs) || 0);
             const result = await call(
               runtime,
               '/speak',
@@ -857,10 +928,39 @@ export default {
                   tone: input.tone,
                   voice: input.voice,
                   language: input.language,
+                  waitMs: input.waitMs,
                 },
               },
-              Math.min(120_000, Math.max(30_000, String(input.text).length * 400)),
+              Math.min(
+                180_000,
+                Math.max(30_000, String(input.text).length * 400) + waitBudget + 10_000,
+              ),
             );
+            if (result?.blocked === 'human-speaking') {
+              // A human kept the floor past the wait deadline: no gap was
+              // found, nothing played. The daemon names the speaker and how
+              // long it waited; the agent must not spam retries.
+              return textResult(
+                String(
+                  result.message ||
+                    'Quelqu’un parle — l’outil a attendu un trou de silence sans succès. Rappelle voice_speak quand le silence revient.',
+                ),
+                result,
+              );
+            }
+            if (result?.blocked === 'human-interrupted') {
+              // The bot was already talking and a human took the floor after
+              // bargeInMs of real voiced speech: the daemon cut the audio.
+              // Report the failure and both durations to the agent instead of
+              // a success.
+              return textResult(
+                String(
+                  result.message ||
+                    `Audio coupé — quelqu’un parle. Attends la fin puis rappelle voice_speak.`,
+                ),
+                result,
+              );
+            }
             return textResult(`Spoken in Discord (${result.outcome}, ${Math.round(result.duration || 0)}s).`, result);
           } catch (error) {
             return textResult(`Could not speak: ${(error as Error).message}`);
@@ -1051,6 +1151,84 @@ export default {
           }
           const json = report.ok === true ? '' : `\n\nJSON: ${JSON.stringify(report)}`;
           return textResult(`${goliveSummary(report)}${json}`, report);
+        },
+      });
+
+      editor.add({
+        name: 'voice_play',
+        description:
+          'Play music or any audio in the Discord voice channel where the bot is already connected. Give exactly one source: `query` (a YouTube search, e.g. "GTA San Andreas theme song"), `url` (an http(s) link yt-dlp supports) or `file` (absolute local path). The daemon resolves through yt-dlp and streams through ffmpeg, and it stops the current TTS first. Requires voice_join or /voice-start. Announce it in one short sentence BEFORE calling: any voice_speak after this call cuts the music. Resolution can take 10-20 s; the tool returns the resolved title and duration once the track is playing, not when it ends.',
+        input: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Search terms, e.g. "GTA San Andreas theme song"' },
+            url: { type: 'string', description: 'http(s) URL (YouTube or another yt-dlp-supported site)' },
+            file: { type: 'string', description: 'Absolute path to a local audio file' },
+            volume: {
+              type: 'number',
+              description: 'Gain for this track (0 to 2; default from config, 0.6)',
+            },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any, context: any) {
+          const owner = await recoverOwner();
+          if (!owner || context?.sessionID !== owner) {
+            return textResult(
+              'Voice is not active in this session. Run /voice-start (or voice_join) in the session that should play music.',
+            );
+          }
+          if (!input?.query && !input?.url && !input?.file) {
+            return textResult('voice_play: give one of query, url or file.');
+          }
+          const runtime = await ensureDaemon();
+          try {
+            // yt-dlp resolution (search + metadata) is the slow part: 10-20 s
+            // on a cold resolver. The daemon streams while it resolves.
+            const result = await call(runtime, '/play', { method: 'POST', body: input }, 45_000);
+            const title = result.title
+              ? `« ${result.title} »`
+              : `« ${result.source || 'audio'} »`;
+            const seconds = Number(result.durationSeconds);
+            const length = Number.isFinite(seconds) && seconds > 0 ? ` (${Math.round(seconds)} s)` : '';
+            return textResult(
+              `Lecture dans #${result.channel || 'le salon'} : ${title}${length}, volume ${result.volume}.`,
+              result,
+            );
+          } catch (error) {
+            return textResult(`Could not play: ${(error as Error).message}`);
+          }
+        },
+      });
+
+      editor.add({
+        name: 'voice_stop',
+        description:
+          'Stop the music and/or the TTS currently playing in the Discord voice channel, without leaving the channel. By default it stops both. Use voice_leave to disconnect from voice.',
+        input: {
+          type: 'object',
+          properties: {
+            media: { type: 'boolean', description: 'Stop the music (default true)' },
+            tts: { type: 'boolean', description: 'Stop the current TTS sentence (default true)' },
+          },
+          additionalProperties: false,
+        },
+        async execute(input: any) {
+          const runtime = await ensureDaemon();
+          try {
+            const media = input?.media !== false;
+            const tts = input?.tts !== false;
+            const result = await call(runtime, '/stop', { method: 'POST', body: { media, tts } }, 15_000);
+            const parts: string[] = [];
+            if (result.media?.stopped) {
+              const title = result.media.title || result.media.source || 'piste';
+              parts.push(`musique arrêtée (${title})`);
+            }
+            if (result.tts?.stopped) parts.push('TTS arrêté');
+            return textResult(parts.length ? `${parts.join(', ')}.` : 'Rien ne jouait.', result);
+          } catch (error) {
+            return textResult(`Could not stop: ${(error as Error).message}`);
+          }
         },
       });
 

@@ -20,6 +20,9 @@ repo.json
 *.opus
 *.ogg
 
+# clone references are source data, not generated audio
+!data/voices/*.wav
+
 # build output
 asr-server/target/
 plugin/node_modules/

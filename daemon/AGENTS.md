@@ -13,10 +13,12 @@ pure ESM (`.mjs`), no TypeScript.
 | `src/transcript.mjs` | `Transcript extends EventEmitter` | live/wake/off, wake match, turn batching, bounded buffer + notes |
 | `src/asr.mjs` | `Asr` | spawn/health-check asr-server, `/transcribe` (no external fallback) |
 | `src/show.mjs` | `Show` | post a photo/video in a text channel, delete it after N seconds |
-| `src/tts.mjs` | `Tts` | edge-tts streaming + file synth, voice/tone resolution |
+| `src/tts.mjs` | `Tts` | edge-tts streaming + file synth, clone voices, voice/tone resolution |
 | `src/http.mjs` | `HttpApi` | routes, token auth, SSE `/events` |
 | `src/config.mjs` | — | defaults, deep-merge, tokens, runtime.json, Parakeet model lookup |
 | `scripts/edge_stream.py` | — | edge-tts MP3 chunks on stdout (text via stdin) |
+| `scripts/clone_server.py` | — | Chatterbox zero-shot clone server (warm model, WAV out) |
+| `scripts/setup-clones.sh` | — | creates the `~/.opencode/chatterbox` venv + token, idempotent |
 
 ## HTTP API (`127.0.0.1` only)
 - Public: `GET /health` (pid/uptime/asr state — singleton probe).
@@ -45,6 +47,14 @@ pure ESM (`.mjs`), no TypeScript.
   response carries `identity`; permission/rate-limit failures are reported, never fatal. The
   avatar is skipped when the source bytes and the live guild avatar are unchanged.
 - `/language` persists to the user config via `saveConfig`.
+- `/speak` turn-taking: when any speaker is in the VAD tracker (`voice.humanSpeaking()` or,
+  below its threshold, `voice.currentSpeaker()`), the route does not fail — `voice.waitForGap()`
+  holds the call until **nobody** is in the tracker for `speakGapMs`, then speaks in that gap
+  (`ok:true`, `waitedMs`). Waiting on any entry, not only one past `humanSpeakingMs`, prevents
+  the bot from starting inside the silence hangover of a real utterance. The wait is bounded by
+  `speakWaitMs` (15 s default, per-call `body.waitMs`, 0 = immediate block, cap 60 s) and aborted
+  with the HTTP client (`res close` → AbortController). Only the deadline returns HTTP 200
+  `{ok:false, blocked:"human-speaking", speaker, durationMs, waitedMs, heardMs:0}`.
 - `/start` with no `channel` passes `undefined` on purpose: `Voice.resolveTarget` follows W into
   his current voice room in any mutual guild, then falls back to the configured/occupied channel.
   An explicit channel is searched across all mutual guilds (configured guild first).
@@ -75,12 +85,19 @@ pure ESM (`.mjs`), no TypeScript.
   → `prism.opus.Decoder(48k stereo)` → **one ffmpeg per user** → 16k mono s16le, re-framed to
   `FRAME_BYTES=640` (20 ms); `MIN_BYTES_PER_MS=32`.
 - Energy VAD: `max(180, noiseFloor*2.5)`, adaptive floor EMA, 60 ms onset, 200 ms preroll,
-  `silenceMs` hangover, `maxUtteranceSeconds` cap. **Discord `speaking stop` is a no-op**
-  (voice.mjs:538) — never re-introduce it as a segmenter.
+  `silenceMs` hangover (1200 ms default — a natural mid-sentence pause does not finalize the
+  utterance), `maxUtteranceSeconds` cap. **Discord `speaking stop` is a no-op**
+  (onSpeakStart, voice.mjs) — never re-introduce it as a segmenter.
 - Partials: every `partialEveryMs`, decode only the last `partialWindowMs` tail; skipped during
   silence and while `partialBusy`. Stale results dropped via `generation`.
 - Finals: whole utterance → `asr.transcribe` → `transcript.push`; serialized by `pipeline.chain`.
-- Barge-in: any human `speaking start` kills TTS+ffmpeg and stops the player.
+- Barge-in: a human takes the floor only after `bargeInMs` (1000 ms) of **actually voiced**
+  speech since the playback started (`maybeInterrupt`), counted on VAD-voiced frames and reset
+  at every playback start — never wall-clock time since utterance onset. A cough, a laugh or a
+  200 ms "yep" never cuts; an old tracker entry (pauses + `silenceMs` hangover) cannot fake the
+  duration. The bot's TTS+ffmpeg is killed and the player stopped on the crossing. Discord's
+  `speaking start` alone does not cut. `voice_speak` called while any human is in the tracker
+  waits for a `speakGapMs` hole instead of failing at once.
 
 ## ASR CLIENT
 - Synchronous `POST {asr.url}/transcribe?language=` with raw s16le 16 kHz, `X-Token`.
@@ -93,13 +110,31 @@ pure ESM (`.mjs`), no TypeScript.
 - Streaming path: `python3 daemon/scripts/edge_stream.py` (text via **stdin**) → mp3 on stdout
   → `ffmpeg -f mp3 -i pipe:0 -f s16le -ar 48000 -ac 2 pipe:1` → raw Opus player.
 - File fallback: `python3 -m edge_tts --write-media`, ffprobe duration, then play.
+- Clone voices: a `VOICE_CATALOG` entry with `engine: 'chatterbox'` is routed to
+  `daemon/scripts/clone_server.py` (127.0.0.1:8791, `X-Token` from
+  `~/.opencode/chatterbox/token`, shared 0600 file). The server is spawned once on first use
+  and keeps the Chatterbox model warm; `POST /voice` on a clone entry fires a background
+  `warmClone()` so the first sentence does not pay the model load. Clones are **not
+  streamable** — `Voice.speak` sends them to `speakFile()`. Reference wavs live in
+  `data/voices/`; the venv comes from `daemon/scripts/setup-clones.sh`. English uses
+  `ChatterboxTTS`, any non-English session language uses `ChatterboxMultilingualTTS`
+  (separate download on first use). Overrides live in the `ttsClone` config block.
+  The venv must keep `setuptools<81`: `perth` (Chatterbox's watermarker) imports
+  `pkg_resources`, and `ChatterboxTTS.__init__` dies with
+  `TypeError: 'NoneType' object is not callable` when it is absent.
 - `resolveVoice`: full name containing `-` passes through; language code → `LANGUAGE_VOICES`;
-  `elia`/unknown → current language. Tones map to rate/pitch (`TONES`).
+  `elia`/unknown → current language. Tones map to rate/pitch (`TONES`) and do not apply to
+  clones.
 
 ## CONFIG
 - Real config: `~/.config/opencode/discord-voice.json` (deep-merged over `DEFAULTS`;
   **arrays replaced, not merged**). `saveConfig` writes the full merged object mode `0600`.
-  `teamMode` defaults to `true`, `teamSize` to `2` (minimum 2, cap 12).
+  `teamMode` defaults to `true`, `teamSize` to `2` (minimum 2, cap 12). Turn-taking:
+  `bargeInMs` 1000 (voiced speech since playback start that cuts the bot), `humanSpeakingMs`
+  2000 (status floor; the wait triggers on any tracker entry), `speakWaitMs` 15000
+  (voice_speak holds the call this long for a gap), `speakGapMs` 500 (tracker-empty time
+  required before speaking). Segmentation: `silenceMs` 1200 (end-of-utterance VAD hangover)
+  and `turnGapMs` 400 (turn aggregation).
 - Runtime: `~/.opencode/discord-voice/runtime.json` (dir 0700, file 0600) with
   `{pid, port, token, asrToken, modelPath, startedAt, version}`; deleted on shutdown.
   Ports: `DISCORD_VOICE_PORT` 8789, `DISCORD_VOICE_ASR_PORT` 8790.

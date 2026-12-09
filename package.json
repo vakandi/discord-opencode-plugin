@@ -38,6 +38,8 @@
     "data/",
     "daemon/src/",
     "daemon/scripts/edge_stream.py",
+    "daemon/scripts/clone_server.py",
+    "daemon/scripts/setup-clones.sh",
     "asr-server/Cargo.toml",
     "asr-server/Cargo.lock",
     "asr-server/src/",
