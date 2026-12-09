@@ -190,9 +190,13 @@ export const DEFAULTS = {
   // delays the final transcript and the answer. `speakGapMs` (turn-taking
   // wait) sits on top of this value.
   silenceMs: 1200,
+  // A shorter hangover once the wake word was heard in the current utterance:
+  // the speaker is issuing a command, not making a speech, and 1.2 s of extra
+  // wait before the ASR even starts is what makes the reply feel late.
+  silenceMsWake: 600,
   maxUtteranceSeconds: 28,
-  partialEveryMs: 800,
-  partialWindowMs: 2500,
+  partialEveryMs: 400,
+  partialWindowMs: 1800,
   partialMinAudioMs: 1200,
   allowUsers: [],
   asr: {

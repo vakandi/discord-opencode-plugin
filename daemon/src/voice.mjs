@@ -611,7 +611,7 @@ export class Voice {
         this.maybeInterrupt(pipeline);
       }
       this.maybePartial(pipeline);
-      if (pipeline.silenceRun >= Math.max(3, Math.round(this.cfg.silenceMs / FRAME_MS))) {
+      if (pipeline.silenceRun >= Math.max(3, Math.round(this.hangoverMs() / FRAME_MS))) {
         this.finalize(pipeline.userId, 'vad-silence');
         return;
       }
@@ -697,18 +697,36 @@ export class Voice {
     // Utterance end is driven by the energy VAD, not by Discord's speaking flags.
   }
 
+  // End-of-utterance wait. The 1.2 s default protects a long sentence from
+  // being cut on a natural pause, but it is dead time on a command: once the
+  // wake word has been heard in this utterance the speaker is addressing us, so
+  // 600 ms is enough — and it is paid on every single call.
+  hangoverMs() {
+    const base = Number(this.cfg.silenceMs) || 1200;
+    const wake = Number(this.cfg.silenceMsWake) || 0;
+    if (wake > 0 && this.transcript?.pendingWake) return Math.min(wake, base);
+    return base;
+  }
+
   finalize(userId, reason) {
     const pipeline = this.pipelines.get(userId);
     if (!pipeline || !pipeline.active) return;
     pipeline.active = false;
     pipeline.generation += 1;
     pipeline.speechRun = 0;
+    // Read the trailing silence before zeroing it: this used to be dead code
+    // (silenceRun was cleared first), so every clip carried the full hangover
+    // of silence into the ASR for nothing.
+    const trailingSilence = pipeline.silenceRun;
     pipeline.silenceRun = 0;
     pipeline.startedAt = 0;
     this.speaking.stop(userId);
 
-    if (pipeline.silenceRun > TAIL_FRAMES) {
-      pipeline.frames = pipeline.frames.slice(0, pipeline.frames.length - (pipeline.silenceRun - TAIL_FRAMES));
+    if (trailingSilence > TAIL_FRAMES) {
+      pipeline.frames = pipeline.frames.slice(
+        0,
+        pipeline.frames.length - (trailingSilence - TAIL_FRAMES),
+      );
     }
     const audio = Buffer.concat(pipeline.frames);
     const ms = audio.length / MIN_BYTES_PER_MS;
@@ -719,7 +737,7 @@ export class Voice {
       return;
     }
     const name = this.nameOf(userId);
-    log(`utterance ${name} ${Math.round(ms)}ms reason=${reason}`);
+    log(`utterance ${name} ${Math.round(ms)}ms reason=${reason} hangover=${this.hangoverMs()}ms`);
     pipeline.chain = pipeline.chain
       .then(async () => {
         if (this.transcript.mode === 'off' || !this.listenEnabled) return;

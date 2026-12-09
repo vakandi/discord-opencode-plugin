@@ -1,15 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// These tests call applyIdentityToGuild, which persists its avatar cache in
+// DISCORD_VOICE_STATE (default ~/.opencode/discord-voice). Point it at a temp
+// dir before importing, so running the suite never writes into the live state
+// of the running daemon.
+process.env.DISCORD_VOICE_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-test-'));
+
+const {
   AVATAR_DIR,
   applyIdentityToGuild,
   avatarPathFor,
   colorFor,
+  cooldownFromRetryAfter,
   defaultNickFor,
   identityFor,
   initialsFor,
   renderAvatarPng,
-} from '../daemon/src/identity.mjs';
+} = await import('../daemon/src/identity.mjs');
 
 test('initials: single words use the first three letters', () => {
   assert.equal(initialsFor('gilfoyle'), 'GIL');
@@ -132,4 +143,17 @@ test('a nickname permission failure does not block the avatar patch', async () =
 
 test('AVATAR_DIR lives under the package data folder', () => {
   assert.match(AVATAR_DIR, /data[\\/]avatars$/);
+});
+
+test('a rate-limit answer never parks the guild for years', () => {
+  // Live 2026-12-09: Discord answered with an absolute epoch value, the old code
+  // added it to Date.now(), and the guild stayed locked until 2083 — the avatar
+  // never changed again while the nickname kept working.
+  const absolute = cooldownFromRetryAfter(Date.now() + 60_000);
+  assert.ok(absolute > 0 && absolute <= 61_000, `absolute -> ${absolute}`);
+  assert.equal(cooldownFromRetryAfter(300), 300_000); // seconds
+  assert.equal(cooldownFromRetryAfter(300_000), 300_000); // milliseconds
+  assert.equal(cooldownFromRetryAfter(0), 600_000); // unknown -> default
+  assert.equal(cooldownFromRetryAfter(-5), 600_000);
+  assert.ok(cooldownFromRetryAfter(999_999_999) <= 900_000, 'clamped to 15 min');
 });

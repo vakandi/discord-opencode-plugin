@@ -74,6 +74,12 @@ const FIRST_SOUND = {
   i: 'iy',
   q: 'qk',
   x: 'xz',
+  // Vowel-initial names take a silent h in French ASR: "Elia" -> "Hélia".
+  a: 'ah',
+  e: 'eh',
+  o: 'oh',
+  u: 'uh',
+  h: 'h',
 };
 
 function firstSoundOk(word, wakeFirstLetter) {
@@ -161,6 +167,15 @@ function wakeVariants(name) {
     add(value.replace(/s$/, ''));
     add(value.replace(/t$/, ''));
   }
+  // French ASR drops the final consonant cluster: "Gilfoyle" comes back as
+  // "Guilfoy", "Gilfoil", "Guilfo". Without these truncated forms the regex
+  // never matches and the skeleton fallback is two edits away. Strip the
+  // trailing l / y / i of every variant we already have.
+  for (const value of [...variants]) {
+    if (value.length < 6) continue;
+    if (/[lyi]$/.test(value)) add(value.slice(0, -1));
+    if (/[lyi]$/.test(value.slice(0, -1))) add(value.slice(0, -2));
+  }
   return [...variants].slice(0, 300);
 }
 
@@ -189,6 +204,7 @@ export class Transcript extends EventEmitter {
     this.wakeVariants = [];
     this.wakeSkeleton = '';
     this.wakeSkeletonTargets = [];
+    this.wakeShortTargets = [];
     this.wakeFirstLetter = '';
     this.wakeRe = null;
     this.stopPhrases = cfg.stopPhrases.map((phrase) => deaccent(phrase).toLowerCase());
@@ -224,6 +240,19 @@ export class Transcript extends EventEmitter {
       .filter((entry) => entry.skeleton.length >= 3);
     this.wakeSkeleton = this.wakeSkeletonTargets[0]?.skeleton || '';
     this.wakeFirstLetter = this.wakeSkeletonTargets[0]?.firstLetter || '';
+    // A short name ("Elia", "Setbon") has a skeleton too thin for the sliding
+    // window, so it only matched the exact regex — and the ASR writes it many
+    // ways ("Hélia", "Elya", "Elia" cut in two). These targets give it a
+    // near-exact word match instead: same first sound, same length ±1, one
+    // edit. "Elia" then catches "Helia" and "Elya" without opening on "elle"
+    // or "école".
+    this.wakeShortTargets = clean
+      .map((name) => ({
+        target: this.normalize(name).replace(/[^a-z0-9]/g, ''),
+        firstLetter: this.normalize(name).replace(/[^a-z0-9]/g, '')[0] || '',
+        skeleton: skeleton(name),
+      }))
+      .filter((entry) => entry.target.length >= 3 && entry.target.length <= 8 && entry.skeleton.length < 3);
     const alternatives = this.wakeVariants.length ? this.wakeVariants : clean.map((n) => this.normalize(n));
     this.wakeRe = new RegExp(`\\b(${alternatives.map(escapeRe).join('|')})\\b`, 'i');
     log(
@@ -272,6 +301,21 @@ export class Transcript extends EventEmitter {
   isWake(text) {
     const normalized = this.normalize(text);
     if (this.wakeRe?.test(normalized)) return true;
+    // Short names ("Elia") are too thin for the consonant skeleton below, so
+    // they get a near-exact word match: same first sound, length ±1, one edit.
+    if (this.wakeShortTargets?.length) {
+      const words = normalized.split(/[^a-z0-9]+/).filter(Boolean);
+      for (const entry of this.wakeShortTargets) {
+        for (const word of words) {
+          if (Math.abs(word.length - entry.target.length) > 1) continue;
+          // Same ending: "Elie" is a different first name, "Elya" is the ASR
+          // spelling of "Elia". Without this, one substitution anywhere wakes.
+          if (word[word.length - 1] !== entry.target[entry.target.length - 1]) continue;
+          if (!firstSoundOk(word, entry.firstLetter)) continue;
+          if (levenshtein(word, entry.target) <= 1) return true;
+        }
+      }
+    }
     // The consonant-skeleton path is a fallback for ASR misspellings, not a
     // general resemblance test. On 2026-12-03 15:04 the sentence "…compte
     // Zen… Revolute… j'envoie l'argent…" woke the bot on "Gilfoyle" (klfl)

@@ -13,6 +13,7 @@
 //   job-hunter-ch -> JHC
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -29,8 +30,86 @@ const AVATAR_SIZE = 128;
 // Generated avatars are cheap but not free; a voice session can switch agents
 // a few times and every /start calls applyIdentity again.
 const generatedCache = new Map(); // agent -> Buffer
-// guildId -> { sourceHash, apiHash } for the avatar (nickname is checked live)
-const appliedAvatars = new Map();
+const appliedAvatarsRetries = new Map(); // guildId -> timeout
+const activeAgentByGuild = new Map(); // guildId -> last agent requested
+
+// A deferred avatar is not a lost avatar: Discord's limit expires, and the
+// daemon should not wait for the next /start to notice. One timer per guild
+// retries the same agent when the cooldown ends — but only if that agent is
+// still the selected one, otherwise the retry would overwrite a newer choice.
+function scheduleDeferredRetry(guild, cfg, agent, waitMs) {
+  const key = String(guild?.id || 'unknown');
+  if (appliedAvatarsRetries.has(key)) return;
+  const delay = Math.min(Math.max(waitMs, 1000), AVATAR_MAX_COOLDOWN_MS) + 2000;
+  const timer = setTimeout(() => {
+    appliedAvatarsRetries.delete(key);
+    if (activeAgentByGuild.get(key) !== agent) return;
+    applyIdentityToGuild(guild, cfg, agent).catch(() => {});
+  }, delay);
+  timer.unref?.();
+  appliedAvatarsRetries.set(key, timer);
+}
+
+// Discord rate-limits member avatar changes per guild: "You are changing your
+// avatar too fast". Two things made that limit fire constantly:
+//   1. the applied-avatar map was in memory only, so every daemon restart
+//      re-uploaded the same image and burned the quota;
+//   2. a failed upload left the map describing the *previous* agent, so every
+//      later /start retried immediately and hit the limit again.
+// The cache is now per guild and per agent, so an agent whose avatar is
+// already live costs nothing, it survives a restart, and a rate-limit answer
+// parks the guild for a cooldown instead of retrying in a loop.
+const STATE_DIR = process.env.DISCORD_VOICE_STATE || path.join(os.homedir(), '.opencode', 'discord-voice');
+const AVATAR_CACHE_FILE = path.join(STATE_DIR, 'identity-cache.json');
+// Discord does not document the window; ten minutes is the observed recovery
+// time. A wrong value is catastrophic here: on 2026-12-09 the response carried
+// an absolute epoch value and `Date.now() + retry_after` parked the guild until
+// 2083, so the avatar never changed again. The wait is therefore normalized and
+// clamped.
+const AVATAR_COOLDOWN_MS = Number(process.env.DISCORD_VOICE_AVATAR_COOLDOWN_MS || 10 * 60 * 1000);
+const AVATAR_MAX_COOLDOWN_MS = Number(process.env.DISCORD_VOICE_AVATAR_MAX_COOLDOWN_MS || 15 * 60 * 1000);
+
+export function cooldownFromRetryAfter(raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return AVATAR_COOLDOWN_MS;
+  let wait;
+  if (value > 1e12) wait = value - Date.now(); // absolute epoch in ms
+  else if (value <= 86400) wait = value * 1000; // seconds (a day is already absurd)
+  else wait = value; // already milliseconds
+  if (!Number.isFinite(wait) || wait <= 0) return AVATAR_COOLDOWN_MS;
+  return Math.min(wait, AVATAR_MAX_COOLDOWN_MS);
+}
+let avatarCache = null;
+
+function loadAvatarCache() {
+  if (avatarCache) return avatarCache;
+  avatarCache = {};
+  try {
+    const data = JSON.parse(fs.readFileSync(AVATAR_CACHE_FILE, 'utf8'));
+    if (data && typeof data === 'object') avatarCache = data;
+  } catch {
+    // first run, or an unreadable file: start from empty
+  }
+  return avatarCache;
+}
+
+function saveAvatarCache() {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(AVATAR_CACHE_FILE, JSON.stringify(avatarCache || {}, null, 2), { mode: 0o600 });
+  } catch (err) {
+    error(`identity cache write failed: ${err.message}`);
+  }
+}
+
+// guildId -> { avatars: { agent: apiHash }, live, cooldownUntil }
+function guildCache(guildId) {
+  const cache = loadAvatarCache();
+  const key = String(guildId || 'unknown');
+  if (!cache[key] || typeof cache[key] !== 'object') cache[key] = {};
+  if (!cache[key].avatars || typeof cache[key].avatars !== 'object') cache[key].avatars = {};
+  return cache[key];
+}
 
 const FONT = {
   A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
@@ -280,21 +359,27 @@ export async function applyIdentityToGuild(guild, cfg, agent) {
     nick: identity.nick,
     avatar: identity.avatarKind,
   };
+  activeAgentByGuild.set(String(guild.id || 'unknown'), identity.agent);
 
   let me = guild.members.me || null;
   if (!me && guild.members.fetchMe) me = await guild.members.fetchMe().catch(() => null);
 
-  // The avatar is patched only when the source bytes changed or the live
-  // guild avatar no longer matches the one this process applied. This keeps
-  // repeated /start calls from burning Discord's avatar rate limit.
-  const previous = appliedAvatars.get(guild.id) || {};
+  // The avatar is patched only when this agent's image is not already live in
+  // this guild. The cache is persisted (see guildCache) so a daemon restart and
+  // an agent switch back and forth cost nothing while Discord's per-guild avatar
+  // rate limit is satisfied.
+  const cache = guildCache(guild.id);
   const liveAvatar = me?.avatar ?? null;
-  const needsAvatar =
-    previous.sourceHash !== identity.sourceHash ||
-    !previous.apiHash ||
-    liveAvatar !== previous.apiHash;
+  const knownAvatar = cache.avatars?.[identity.agent] || null;
+  const needsAvatar = !knownAvatar || liveAvatar !== knownAvatar;
+  const cooldownLeft = Number(cache.cooldownUntil || 0) - Date.now();
 
-  if (needsAvatar) {
+  if (needsAvatar && cooldownLeft > 0) {
+    // Discord refused a change moments ago: do not retry on every /start.
+    result.avatarDeferred = { retryAfterMs: cooldownLeft };
+    log(`identity avatar ${identity.agent}: rate-limited, ${Math.ceil(cooldownLeft / 1000)}s left`);
+    scheduleDeferredRetry(guild, cfg, identity.agent, cooldownLeft);
+  } else if (needsAvatar) {
     try {
       if (typeof guild.members.editMe !== 'function') throw new Error('guild.members.editMe is unavailable (discord.js < 14.28)');
       const member = await guild.members.editMe({ avatar: identity.avatar });
@@ -303,13 +388,27 @@ export async function applyIdentityToGuild(guild, cfg, agent) {
         const fresh = await guild.members.fetchMe().catch(() => null);
         apiHash = fresh?.avatar ?? null;
       }
-      appliedAvatars.set(guild.id, {
-        sourceHash: identity.sourceHash,
-        apiHash,
-      });
+      cache.avatars[identity.agent] = apiHash;
+      cache.live = apiHash;
+      cache.cooldownUntil = 0;
+      saveAvatarCache();
+      const pending = appliedAvatarsRetries.get(String(guild.id || 'unknown'));
+      if (pending) {
+        clearTimeout(pending);
+        appliedAvatarsRetries.delete(String(guild.id || 'unknown'));
+      }
       result.avatarApplied = true;
     } catch (err) {
       result.avatarError = err.message;
+      const limited = /AVATAR_RATE_LIMIT|changing your avatar too fast/i.test(err.message || '');
+      if (limited) {
+        const wait = cooldownFromRetryAfter(err.retryAfter ?? err.rawError?.retry_after ?? 0);
+        cache.cooldownUntil = Date.now() + wait;
+        saveAvatarCache();
+        result.avatarDeferred = { retryAfterMs: wait };
+        log(`identity avatar ${identity.agent}: rate-limited for ${Math.ceil(wait / 1000)}s`);
+        scheduleDeferredRetry(guild, cfg, identity.agent, wait);
+      }
       error(`identity avatar ${identity.agent} in ${guild.id}: ${err.message}`);
     }
   } else {

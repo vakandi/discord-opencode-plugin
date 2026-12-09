@@ -1,7 +1,7 @@
 # TEAM — voice-ses_da728887
 
 Lead: gilfoyle (session vocale Discord, General / DeployMates)
-Wake: elia / Elia — voix de session: Cumberbatch (clone-benedict-cumberbatch)
+Wake: elia — voix de session: Henri (fr-FR-HenriNeural, fr-FR de base)
 
 ## Membres
 - (à spawner à la demande, max 2)

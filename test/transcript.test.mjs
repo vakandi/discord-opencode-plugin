@@ -189,6 +189,52 @@ test('the wake word is the agent name, with phonetic variants', () => {
   }
 });
 
+test('a truncated name mid-sentence still wakes the agent', () => {
+  const transcript = makeTranscript();
+  transcript.setWakeName('gilfoyle');
+  // Live 2026-12-09: the ASR returned "Guilfoy" (final "le" dropped) in the
+  // middle of a long utterance. The skeleton fallback only inspects the first
+  // two words, so the regex is the only path — it has to carry the truncated
+  // spellings.
+  for (const phrase of [
+    'Juste une question, Guilfoy, il nous écoute.',
+    'Guilfoy, il nous écoute là.',
+    'il y a Guilfo qui va fixer mon truc',
+    'Gilfoy c’est bon',
+    'et là Guilfoil il répond',
+  ]) {
+    assert.equal(transcript.isWake(phrase), true, phrase);
+  }
+  // Truncation must not turn ordinary French into a wake word.
+  for (const phrase of [
+    'il y a un fil qui va fixer mon truc',
+    'le style est bon',
+    'c’est une fille qui parle',
+  ]) {
+    assert.equal(transcript.isWake(phrase), false, phrase);
+  }
+});
+
+test('a short agent name matches the ways the ASR writes it', () => {
+  const transcript = makeTranscript();
+  transcript.setWakeName('elia');
+  // Live 2026-12-09: "Elia" only matched four exact spellings, so "Hélia" and
+  // "Elya" never woke the agent. Short names now take a near-exact word match.
+  for (const phrase of ['Elia test', 'Hélia test', 'Elya tu m’entends', 'Elia donne la tech crypto']) {
+    assert.equal(transcript.isWake(phrase), true, phrase);
+  }
+  // The same tolerance must not open on ordinary French.
+  for (const phrase of [
+    'elle est bonne',
+    'elle a dit oui',
+    'j’ai vu Elie',
+    'il y a un élan',
+    'je ne sais pas',
+  ]) {
+    assert.equal(transcript.isWake(phrase), false, phrase);
+  }
+});
+
 test('a short agent name does not match a common phrase by sound', () => {
   const transcript = makeTranscript();
   transcript.setWakeName('setbon');

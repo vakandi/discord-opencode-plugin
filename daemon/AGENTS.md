@@ -44,8 +44,15 @@ pure ESM (`.mjs`), no TypeScript.
   (`guild.members.editMe`) sets the bot's **per-guild** nickname and avatar. Photos come from
   `data/avatars/<agent>.{png,jpg,jpeg,gif}`; without one, `identity.mjs` renders a colored
   128×128 initials PNG (`gilfoyle` → GIL, `refund-ops` → RO, `job-hunter-ch-lu` → JHC). The
-  response carries `identity`; permission/rate-limit failures are reported, never fatal. The
-  avatar is skipped when the source bytes and the live guild avatar are unchanged.
+  response carries `identity`; permission/rate-limit failures are reported, never fatal.
+  Avatar state is persisted per guild in `~/.opencode/discord-voice/identity-cache.json`
+  (`avatars[agent] = apiHash`), so a restart or a switch back to an agent whose avatar is
+  already live uploads nothing. An `AVATAR_RATE_LIMIT` answer parks the guild in
+  `cooldownUntil` (Discord `retry_after`, else 10 min, always clamped to 15 min — an
+  absolute epoch value once parked a guild until 2083) and later calls return
+  `identity.avatarDeferred.retryAfterMs` instead of re-hitting the limit. A deferred avatar
+  schedules one retry timer per guild for the end of the cooldown, skipped if the selected
+  agent changed in the meantime, so the photo lands without another `/start`.
 - `/language` persists to the user config via `saveConfig`.
 - `/speak` turn-taking: when any speaker is in the VAD tracker (`voice.humanSpeaking()` or,
   below its threshold, `voice.currentSpeaker()`), the route does not fail — `voice.waitForGap()`
@@ -65,7 +72,11 @@ pure ESM (`.mjs`), no TypeScript.
 - `wakeVariants(name)` builds the ASR spellings (cap 300; early break at 240);
   `setWakeName` builds the exact regex. `skeleton()` reduces words to consonants
   (`gilfoyle` → `klfl`).
-- `isWake` first tries the exact regex. For skeletons ≥3 chars it slides 1–3-word windows:
+- `isWake` first tries the exact regex. **Short names** (skeleton <3, e.g. `elia`, `setbon`)
+  then take a near-exact word match — same first sound (`FIRST_SOUND` maps `e`→`eh`, so
+  "Hélia" passes), length ±1, one Levenshtein edit, and the same final letter (keeps "Elie"
+  out). This is the only path for names too thin for the skeleton. For skeletons ≥3 chars
+  `isWake` slides 1–3-word windows:
   `firstSoundOk(window[0], wakeFirstLetter)` rejects the wrong initial sound, `minLength =
   wakeSkeleton.length - 1` rejects short words, and Levenshtein ≤ 1 (≤ 2 for skeletons ≥8)
   catches the rest. Short names (skeleton <3) use exact variants only.

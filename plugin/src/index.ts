@@ -582,7 +582,15 @@ export default {
       }
       const text = [...header, ...body, '', RULE].join('\n');
       try {
-        await ctx.session.prompt({ sessionID, text, delivery: 'steer' });
+        // Never await the answer: session.prompt resolves only once the agent
+        // has finished replying, so awaiting it here held the whole SSE stream
+        // hostage. Any speech during that window sat unread in the socket and
+        // the user watched his own message appear 5-20 s late (2026-12-09).
+        const started = Date.now();
+        ctx.session
+          .prompt({ sessionID, text, delivery: 'steer' })
+          .then(() => log(`injected ${turn.id} settled after ${Date.now() - started}ms`))
+          .catch((error) => log('inject failed', (error as Error).message));
       } catch (error) {
         log('inject failed', (error as Error).message);
       }
@@ -687,9 +695,18 @@ export default {
               if (!line) continue;
               try {
                 const event = JSON.parse(line.slice(5).trim());
-                if (event.type === 'turn') await onTurn(event.turn as Turn);
-                else if (event.type === 'presence') await onPresence(event.presence);
-                else if (event.type === 'partial') {
+                // Handlers run detached: one slow turn (an agent that thinks
+                // for 20 s) must never stop the reader from seeing the next
+                // turn arrive (2026-12-09 — the message looked 20 s late).
+                if (event.type === 'turn') {
+                  void onTurn(event.turn as Turn).catch((error) =>
+                    log('turn handler failed', (error as Error).message),
+                  );
+                } else if (event.type === 'presence') {
+                  void onPresence(event.presence).catch((error) =>
+                    log('presence handler failed', (error as Error).message),
+                  );
+                } else if (event.type === 'partial') {
                   const partial = event.partial || {};
                   log('partial', partial.name || '', (partial.text || '').slice(0, 90));
                 }

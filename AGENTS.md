@@ -119,6 +119,9 @@ npm test                 # node --test test/*.test.mjs (21 tests)
 ./sync.sh install        # copy plugin + register in opencode.json
 ./sync.sh check          # verify installed copy, repo.json, config entry
 ./sync.sh restart-daemon # stop daemon so next voice command starts fresh
+./scripts/restart-voice.sh                  # clean restart: kill every daemon+ASR, one daemon, wait ready
+./scripts/restart-voice.sh --agent elia --join   # restart, apply agent identity, rejoin W's channel
+./scripts/voice-status.mjs                  # readable wake/mode/voice/asr/team report
 ```
 
 ## NPM PACKAGE (`discord-opencode-live`)
