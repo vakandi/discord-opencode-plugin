@@ -232,6 +232,9 @@ export class HttpApi {
         wakeName: this.transcript.wakeName,
         wakeNames: this.transcript.wakeNames,
         owner: this.transcript.owner,
+        wakeName: this.transcript.wakeName,
+        wakeNames: this.transcript.wakeNames,
+        team: { enabled: this.cfg.teamMode, size: this.cfg.teamSize },
         identity,
       });
     }

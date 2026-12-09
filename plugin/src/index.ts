@@ -453,18 +453,39 @@ export default {
       }
     };
 
+    // The current agent name is not reliably exposed to slash commands by
+    // OpenCode V2 (input.agent is often empty). The daemon keeps the name
+    // chosen by /voice-reset-agent or the last /start, so read it back from
+    // /status on every start: this makes /voice-start and /voice-team-start
+    // apply the same identity as the reset command, automatically.
+    const startAgent = async (explicit?: string): Promise<string | undefined> => {
+      if (explicit) return explicit;
+      try {
+        const runtime = await ensureDaemon();
+        const result = await call(runtime, '/status');
+        const names = result?.transcript?.wakeNames;
+        if (Array.isArray(names) && names.length) return String(names[0]);
+        const wake = String(result?.transcript?.wakeName || '').split(' / ')[0].trim();
+        return wake || undefined;
+      } catch (error) {
+        log('start agent lookup failed', (error as Error).message);
+        return undefined;
+      }
+    };
+
     const start = async (
       sessionID: string | undefined,
       channel: string | undefined,
       mode: 'live' | 'wake',
       agent?: string,
     ) => {
+      const selected = await startAgent(agent);
       const previous = bind(sessionID);
       try {
         const runtime = await ensureDaemon();
         const result = await call(runtime, '/start', {
           method: 'POST',
-          body: { channel, mode, sessionID: pinnedSession, agent: agent || undefined },
+          body: { channel, mode, sessionID: pinnedSession, agent: selected || undefined },
         });
         // A daemon started before the team-mode route existed does not return
         // `team`. Fall back to the config file (or the ON/2 default) so the
@@ -710,7 +731,7 @@ export default {
       add('voice-start', 'Join Discord voice and start the live conversation', async (input) => {
         const channel = commandArg(input);
         const result = await start(input.sessionID, channel, 'live', input.agent);
-        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const wake = result?.transcript?.wakeName || result?.wakeName || 'mon nom';
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
@@ -772,7 +793,7 @@ export default {
           body: patch ? { enabled: patch.enabled ?? true, ...(patch.size ? { size: patch.size } : {}) } : { enabled: true },
         });
         const result = await start(input.sessionID, channel, 'live', input.agent);
-        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const wake = result?.transcript?.wakeName || result?.wakeName || 'mon nom';
         const team = result?.team || teamFromConfig();
         await ctx.session.prompt({
           sessionID: input.sessionID,
@@ -784,7 +805,7 @@ export default {
       add('voice-wake', 'Join Discord voice but only react to the wake word', async (input) => {
         const channel = commandArg(input);
         const result = await start(input.sessionID, channel, 'wake', input.agent);
-        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const wake = result?.transcript?.wakeName || result?.wakeName || 'mon nom';
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
@@ -796,7 +817,7 @@ export default {
       add('start', 'Alias of /voice-start', async (input) => {
         const channel = commandArg(input);
         const result = await start(input.sessionID, channel, 'live', input.agent);
-        const wake = result?.transcript?.wakeName || input.agent || 'mon nom';
+        const wake = result?.transcript?.wakeName || result?.wakeName || 'mon nom';
         const team = result?.team;
         await ctx.session.prompt({
           sessionID: input.sessionID,
