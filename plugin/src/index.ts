@@ -596,9 +596,13 @@ export default {
         // has finished replying, so awaiting it here held the whole SSE stream
         // hostage. Any speech during that window sat unread in the socket and
         // the user watched his own message appear 5-20 s late (2026-12-09).
+        // delivery:'queue' (not 'steer'): a second wake word spoken while the
+        // first turn is still answering must become its own turn. 'steer'
+        // aborts/interrupts the running turn, so the previous wake's reply is
+        // cut before voice_speak and that wake looks missed (2026-12-09).
         const started = Date.now();
         ctx.session
-          .prompt({ sessionID, text, delivery: 'steer' })
+          .prompt({ sessionID, text, delivery: 'queue' })
           .then(() => log(`injected ${turn.id} settled after ${Date.now() - started}ms`))
           .catch((error) => log('inject failed', (error as Error).message));
       } catch (error) {
@@ -672,7 +676,9 @@ export default {
         'Aucune action requise : ne parle que si on t’appelle par ton nom.',
       ].join('\n');
       try {
-        await ctx.session.prompt({ sessionID: owner, text, delivery: 'steer' });
+        // Presence is informational and must never interrupt a reply that is
+        // already answering a wake word: queue it so it runs after that turn.
+        await ctx.session.prompt({ sessionID: owner, text, delivery: 'queue' });
       } catch (error) {
         log('presence inject failed', (error as Error).message);
       }

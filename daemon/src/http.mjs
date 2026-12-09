@@ -455,8 +455,8 @@ export class HttpApi {
         const waitMs = Number.isFinite(requested)
           ? Math.min(60_000, Math.max(0, requested))
           : Math.max(0, Number.isFinite(configured) ? configured : 15000);
-        const configuredGap = Number(this.cfg.speakGapMs ?? 500);
-        const gapMs = Math.min(10_000, Math.max(0, Number.isFinite(configuredGap) ? configuredGap : 500));
+        const configuredGap = Number(this.cfg.speakGapMs ?? 300);
+        const gapMs = Math.min(10_000, Math.max(0, Number.isFinite(configuredGap) ? configuredGap : 300));
         const controller = new AbortController();
         const onClose = () => controller.abort();
         res.once('close', onClose);

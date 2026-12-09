@@ -37,7 +37,12 @@ const NOISE_FLOOR_MAX = 2500;
 const PARTIAL_EVERY_MS = 800; // cadence of in-speech partial decodes
 const PARTIAL_WINDOW_MS = 2500; // only decode the tail, not the whole utterance
 const PARTIAL_MIN_AUDIO_MS = 1200; // do not decode before we have a usable window
-const STALE_STREAM_MS = 2000; // a stream with no frame for this long is dead, not speaking
+// A stream with no frame for this long is dead, not speaking. Raised to the
+// configured silence hangover below: if RTP frames stop the moment a human
+// stops talking, a 2 s base kept the tracker "occupied" for 2 s after the last
+// word, and voice_speak then added speakGapMs on top (~2.5 s before it dared to
+// speak). Matching the hangover makes the tracker clear on real silence.
+const STALE_STREAM_MS = 1000; // floor; effective value is max(this, silenceMs)
 
 function frameRms(frame) {
   let sum = 0;
@@ -1327,7 +1332,7 @@ export class Voice {
     for (const speaker of this.speaking.current()) {
       const pipeline = this.pipelines.get(speaker.userId);
       const lastFrameAt = pipeline?.lastFrameAt || 0;
-      if (!pipeline?.active || now - lastFrameAt > STALE_STREAM_MS) {
+      if (!pipeline?.active || now - lastFrameAt > Math.max(STALE_STREAM_MS, this.hangoverMs())) {
         this.speaking.stop(speaker.userId);
       }
     }
@@ -1360,7 +1365,7 @@ export class Voice {
   waitForGap({ maxMs, gapMs, signal, pollMs = 100 } = {}) {
     const startedAt = Date.now();
     const waitMax = Math.max(0, Number(maxMs ?? this.cfg.speakWaitMs ?? 15000) || 0);
-    const gapMin = Math.max(0, Number(gapMs ?? this.cfg.speakGapMs ?? 500) || 0);
+    const gapMin = Math.max(0, Number(gapMs ?? this.cfg.speakGapMs ?? 300) || 0);
     const longestCurrent = () =>
       this.speaking
         .current()

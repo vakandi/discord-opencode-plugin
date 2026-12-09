@@ -6,7 +6,7 @@
   "bargeInMs": 1000,
   "humanSpeakingMs": 2000,
   "speakWaitMs": 15000,
-  "speakGapMs": 500,
+  "speakGapMs": 300,
   "teamMode": true,
   "teamSize": 2,
   "language": "fr",

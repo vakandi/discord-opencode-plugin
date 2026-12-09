@@ -143,7 +143,7 @@ pure ESM (`.mjs`), no TypeScript.
   `teamMode` defaults to `true`, `teamSize` to `2` (minimum 2, cap 12). Turn-taking:
   `bargeInMs` 1000 (voiced speech since playback start that cuts the bot), `humanSpeakingMs`
   2000 (status floor; the wait triggers on any tracker entry), `speakWaitMs` 15000
-  (voice_speak holds the call this long for a gap), `speakGapMs` 500 (tracker-empty time
+  (voice_speak holds the call this long for a gap), `speakGapMs` 300 (tracker-empty time
   required before speaking). Segmentation: `silenceMs` 1200 (end-of-utterance VAD hangover)
   and `turnGapMs` 400 (turn aggregation).
 - Runtime: `~/.opencode/discord-voice/runtime.json` (dir 0700, file 0600) with

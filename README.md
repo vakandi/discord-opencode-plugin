@@ -102,7 +102,7 @@ engine keeps an English accent on French text, so French stays on the base edge-
 `voice_speak` enforces turn-taking with the VAD tracker and a waiting window. If anyone is
 still in the tracker — an utterance is open, including its silence hangover — the tool does
 **not** fail at once: the daemon holds the call up to `speakWaitMs` (15000 ms by default) and
-waits for a hole where nobody is in the tracker for `speakGapMs` (500 ms, so the bot does not
+waits for a hole where nobody is in the tracker for `speakGapMs` (300 ms, so the bot does not
 start between two words) — then plays the audio inside that hole and returns `ok:true` with
 `waitedMs`. Waiting on any tracked speaker, not only one past `humanSpeakingMs`, matters: the
 hangover entry is exactly where a bot used to start talking inside a human's sentence. Only if
@@ -125,8 +125,9 @@ defaults in `config.example.json`:
   status; the `voice_speak` wait itself triggers on any tracker entry, hangover included.
 - `speakWaitMs` (15000) — how long `voice_speak` holds the call waiting for a silence gap;
   `0` returns the block immediately.
-- `speakGapMs` (500) — tracker-empty time required before the bot starts, so it does not
-  resume between two words.
+- `speakGapMs` (300) — tracker-empty time required before the bot starts, so it does not
+  resume between two words. With the 1200 ms `silenceMs` hangover this makes the bot start
+  ~1500 ms after the last word.
 
 `discord_show` posts a photo or video in the session's text channel and deletes it after the
 requested delay (5–600 s). It requires an active voice connection; it is how the bot shows

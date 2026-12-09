@@ -113,7 +113,7 @@ console.log(JSON.stringify({ statusWhile, blocked, afterBlocked, normal, afterNo
     assert.deepEqual(out.blocked.body.speaker, { id: 'u1', name: 'Wael' });
     assert.equal(out.blocked.body.durationMs, 3200);
     assert.equal(out.blocked.body.heardMs, 0);
-    assert.deepEqual(out.waits, [{ maxMs: 15000, gapMs: 500 }]);
+    assert.deepEqual(out.waits, [{ maxMs: 15000, gapMs: 300 }]);
     assert.equal(out.blocked.body.waitedMs, 15000);
     assert.equal(out.blocked.body.speakWaitMs, 15000);
     assert.match(out.blocked.body.message, /Wael parle depuis 3 s/);

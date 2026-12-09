@@ -286,3 +286,25 @@ test('wake ignores ASR hallucinations on noise', () => {
     assert.equal(transcript.isWake(phrase), false, phrase);
   }
 });
+
+test('back-to-back wake words each produce their own turn', async () => {
+  const transcript = makeTranscript({ wakeName: 'Gilfoyle' });
+  const turns = collect(transcript);
+  transcript.setMode('wake');
+  // Two different speakers say the wake word in quick succession.
+  transcript.push({ userId: '1', name: 'A', text: 'Gilfoyle' });
+  transcript.push({ userId: '2', name: 'B', text: 'Gilfoyle, tu m’entends ?' });
+  assert.equal(turns.length, 2, 'each wake utterance is its own turn');
+  assert.match(turns[0].text, /A: Gilfoyle/);
+  assert.match(turns[1].text, /B: Gilfoyle/);
+
+  // The realistic ASR case: the first wake word is seen only in its partial,
+  // so its final waits on the gap timer. The second wake must not swallow it.
+  transcript.partial({ userId: '1', name: 'A', text: 'Gilfoyle' });
+  transcript.push({ userId: '1', name: 'A', text: 'tu m’aides' });
+  transcript.push({ userId: '2', name: 'B', text: 'Gilfoyle' });
+  await sleep(60);
+  assert.equal(turns.length, 4, 'a pending partial wake is not merged into the next wake');
+  assert.match(turns[2].text, /A: tu m’aides/);
+  assert.match(turns[3].text, /B: Gilfoyle/);
+});

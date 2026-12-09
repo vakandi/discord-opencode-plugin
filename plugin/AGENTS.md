@@ -17,8 +17,10 @@ All logic lives in `src/index.ts`; `index.js` is a one-line re-export.
   `skills/team-mode/SKILL.md` and registers it **only if** the host does not already list a
   skill with `id` or `name` `team-mode` (index.ts:646–672). Guarded because older hosts may not
   expose `ctx.skill`.
-- Session injection: `ctx.session.prompt({ sessionID, text, delivery: 'steer' })` — `steer` is
-  used for both the start/wake system prompt and the injected turns (index.ts:411).
+- Session injection: `ctx.session.prompt({ sessionID, text, delivery })` — `steer` is used
+  for the start/wake system prompt (fires at idle); injected turns and presence use `queue`
+  (index.ts:601, index.ts:675) so a second wake word spoken while a reply is running becomes
+  its own turn instead of interrupting/cutting the previous reply.
 - 8 server commands: `voice-start`, `voice-stop`, `voice-status`, `voice-language`, `voice-team-start`,
   `voice-wake`, and the aliases `start`/`stop` (index.ts:515–622). `tui.tsx` adds the
   `/voice-reset-agent` TUI command. 14 tools: `voice_speak`, `voice_list`, `voice_set_voice`,

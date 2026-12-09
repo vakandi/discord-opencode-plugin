@@ -372,6 +372,13 @@ export class Transcript extends EventEmitter {
     this.trim();
 
     if (active) {
+      // A wake utterance never absorbs an EARLIER wake utterance. Without this,
+      // two back-to-back wake words merge into one turn: the first is seen only
+      // in its partial (gap timer pending), then the second's explicit wake
+      // flushes both lines together — one turn for two callers, so one wake is
+      // silently lost (2026-12-09). Emit the pending turn first, then start a
+      // fresh one for this utterance. Non-wake lines still aggregate normally.
+      if (wake && this.pending.some((item) => item.wake)) this.flush('immediate');
       this.pending.push(entry);
       // An explicit "Elia" in the final flushes at once. A wake seen only in a
       // partial waits one turn gap so the whole sentence is aggregated.

@@ -161,12 +161,14 @@ export const DEFAULTS = {
   humanSpeakingMs: 2000,
   // Turn-taking wait: when voice_speak is called while a human speaks, the
   // daemon holds the call for up to speakWaitMs (15 s default) until nobody is
-  // in the VAD tracker for speakGapMs (500 ms, guards against starting between
+  // in the VAD tracker for speakGapMs (300 ms, guards against starting between
   // two words), then plays the audio in that gap. At the deadline it returns
   // blocked:"human-speaking". 0 disables the wait and restores the immediate
   // block. Per-call override: POST /speak {waitMs}.
+  // Total observed silence before speaking = silenceMs (1200 hangover) +
+  // speakGapMs (300) ≈ 1500 ms, which is the gap Wael wants.
   speakWaitMs: 15000,
-  speakGapMs: 500,
+  speakGapMs: 300,
   // Team mode: the voice agent keeps the main session free and delegates
   // medium/large work to subagents that coordinate through a filesystem
   // mailbox. Default is ON with the minimum viable team (doer + reviewer).
@@ -187,14 +189,15 @@ export const DEFAULTS = {
   // finalizes the utterance. 1200 ms tolerates a natural pause inside a
   // sentence (a breath, a "euh", thinking) without cutting the turn; 400 ms
   // split those pauses into separate turns. Keep it in 1000-1500 ms: longer
-  // delays the final transcript and the answer. `speakGapMs` (turn-taking
-  // wait) sits on top of this value.
+  // delays the final transcript and the answer; `speakGapMs` (turn-taking
+  // wait, 300 ms) sits on top of this value, so the bot starts ~1500 ms after
+  // the last word.
   silenceMs: 1200,
   // A shorter hangover once the wake word was heard in the current utterance:
   // the speaker is issuing a command, not making a speech, and 1.2 s of extra
   // wait before the ASR even starts is what makes the reply feel late.
   silenceMsWake: 600,
-  maxUtteranceSeconds: 28,
+  maxUtteranceSeconds: 8,
   partialEveryMs: 400,
   partialWindowMs: 1800,
   partialMinAudioMs: 1200,
