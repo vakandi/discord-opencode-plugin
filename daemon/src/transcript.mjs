@@ -366,6 +366,7 @@ export class Transcript extends EventEmitter {
     // Only a turn opened by the wake word (or a stop phrase) is forwarded.
     // Everything else is buffered for the next time Elia is addressed.
     const active = wake || stop || this.engaged;
+    log(`push ${name || userId} wake=${wake} eng=${this.engaged} "${clean.slice(0, 70)}"`);
 
     const entry = { ts, userId, name, speaker: speaker || null, channel, text: clean, wake };
     this.buffer.push(entry);

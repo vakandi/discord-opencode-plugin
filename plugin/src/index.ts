@@ -596,13 +596,14 @@ export default {
         // has finished replying, so awaiting it here held the whole SSE stream
         // hostage. Any speech during that window sat unread in the socket and
         // the user watched his own message appear 5-20 s late (2026-12-09).
-        // delivery:'queue' (not 'steer'): a second wake word spoken while the
-        // first turn is still answering must become its own turn. 'steer'
-        // aborts/interrupts the running turn, so the previous wake's reply is
-        // cut before voice_speak and that wake looks missed (2026-12-09).
+        // delivery:'steer' (not 'queue'): the wake message must land in the
+        // session immediately. 'queue' parked it behind a still-running turn,
+        // so the user heard nothing until the previous reply finished — the
+        // message felt lost (2026-12-09). Steer injects it straight into the
+        // running session so the agent reacts at once.
         const started = Date.now();
         ctx.session
-          .prompt({ sessionID, text, delivery: 'queue' })
+          .prompt({ sessionID, text, delivery: 'steer' })
           .then(() => log(`injected ${turn.id} settled after ${Date.now() - started}ms`))
           .catch((error) => log('inject failed', (error as Error).message));
       } catch (error) {
