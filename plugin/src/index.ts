@@ -434,6 +434,40 @@ export default {
       return result;
     };
 
+    // Ask the daemon to make THIS session the owner if the current owner's
+    // plugin instance is gone (session closed / switched away). A live owner is
+    // never stolen from — the daemon decides. Returns the resulting owner.
+    const claimActive = async (sessionID?: string): Promise<string | null> => {
+      if (!sessionID) return null;
+      try {
+        const runtime = await ensureDaemon();
+        const result = await call(runtime, '/active', {
+          method: 'POST',
+          body: { sessionID: String(sessionID), pid: process.pid, instance: instanceId },
+        });
+        return result?.owner ? String(result.owner) : null;
+      } catch (error) {
+        log('active claim failed', (error as Error).message);
+        return null;
+      }
+    };
+
+    // Owner of the live session for THIS caller. If the daemon's owner is
+    // already this session, keep it. Otherwise try to take over — the daemon
+    // only hands over when the previous owner's instance is gone, so a live
+    // session is never robbed. This is what makes switching OpenCode sessions
+    // seamless: the new session claims the voice instead of being refused
+    // (2026-12-10).
+    const resolveOwner = async (sessionID?: string): Promise<string | null> => {
+      const current = await recoverOwner();
+      if (sessionID && current === sessionID) return current;
+      if (sessionID) {
+        const claimed = await claimActive(sessionID);
+        if (claimed) return claimed;
+      }
+      return current;
+    };
+
     // OpenCode loads the plugin once per request, so a fresh instance starts
     // with pinnedSession=null even while the daemon still has an owner from
     // /voice-start. The daemon is the authoritative owner: recover it instead
@@ -961,7 +995,7 @@ export default {
           // or voice_join may bind; otherwise any session that called
           // voice_speak once would start receiving the live transcript.
           // Recover the daemon's owner after a plugin reload.
-          const owner = await recoverOwner();
+          const owner = await resolveOwner(context?.sessionID);
           if (!owner || context?.sessionID !== owner) {
             return textResult(
               'Voice is not active in this session. Run /voice-start (or /voice-wake) in the session that should speak.',
@@ -1084,7 +1118,7 @@ export default {
           additionalProperties: false,
         },
         async execute(input: any, context: any) {
-          const owner = await recoverOwner();
+          const owner = await resolveOwner(context?.sessionID);
           if (!owner || context?.sessionID !== owner) {
             return textResult(
               'Voice is not active in this session. Run /voice-start (or /voice-wake) in the session that should speak.',
@@ -1132,7 +1166,7 @@ export default {
           additionalProperties: false,
         },
         async execute(input: any, context: any) {
-          const owner = await recoverOwner();
+          const owner = await resolveOwner(context?.sessionID);
           if (!owner || context?.sessionID !== owner) {
             return textResult(
               'Voice is not active in this session. Run /voice-start (or voice_join) in the session that should show media.',
@@ -1230,7 +1264,7 @@ export default {
           additionalProperties: false,
         },
         async execute(input: any, context: any) {
-          const owner = await recoverOwner();
+          const owner = await resolveOwner(context?.sessionID);
           if (!owner || context?.sessionID !== owner) {
             return textResult(
               'Voice is not active in this session. Run /voice-start (or voice_join) in the session that should play music.',
@@ -1307,7 +1341,7 @@ export default {
           additionalProperties: false,
         },
         async execute(input: any, context: any) {
-          const owner = await recoverOwner();
+          const owner = await resolveOwner(context?.sessionID);
           if (!owner || context?.sessionID !== owner) {
             return textResult(
               'Voice is not active in this session. Run /voice-start (or voice_join) in the session that should play sounds.',
@@ -1344,8 +1378,12 @@ export default {
         description:
           'Show whether the Discord voice bot is connected and listening, plus the session voice selected with voice_set_voice.',
         input: { type: 'object', properties: {}, additionalProperties: false },
-        async execute(_input: any) {
+        async execute(_input: any, context: any) {
           try {
+            // Checking status from a session is the first thing an agent does
+            // when it wakes up; let it take the voice over if the previous
+            // owner is gone, so switching sessions "just works" (2026-12-10).
+            if (context?.sessionID) await claimActive(context.sessionID);
             const result = await status();
             return textResult(JSON.stringify(result, null, 2), result);
           } catch (error) {

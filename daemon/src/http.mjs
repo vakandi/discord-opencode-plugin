@@ -315,6 +315,28 @@ export class HttpApi {
       });
     }
 
+    // Ownership follows the session that is actually being used. Every plugin
+    // instance calls this when it handles a voice tool/command with a known
+    // session id. It only claims when the current owner's plugin instance is no
+    // longer connected (session closed / switched away), so a live owner is
+    // never stolen from, but a dead owner releases the voice to the next
+    // session that speaks (2026-12-10).
+    if (url.pathname === '/active' && method === 'POST') {
+      const body = await readBody(req);
+      const sessionID = body.sessionID ? String(body.sessionID) : null;
+      if (!sessionID) return send(res, 200, { ok: true, owner: this.transcript.owner, claimed: false });
+      const ownerLive = this.ownerInstance
+        ? [...this.claimClients].some((c) => c.__ownerInstance === this.ownerInstance)
+        : false;
+      if (!this.ownerInstance || !ownerLive || this.transcript.owner === sessionID) {
+        this.transcript.setOwner(sessionID);
+        this.ownerPid = body.pid ? Number(body.pid) : null;
+        this.ownerInstance = body.instance ? String(body.instance) : null;
+        return send(res, 200, { ok: true, owner: this.transcript.owner, claimed: true });
+      }
+      return send(res, 200, { ok: true, owner: this.transcript.owner, claimed: false });
+    }
+
     // One turn must be injected once, even though OpenCode keeps several
     // plugin instances alive and each one consumes the same SSE broadcast.
     // The daemon is the single arbiter: the first claim wins.
@@ -339,7 +361,14 @@ export class HttpApi {
       // explicit {all:true} leaves the channel exactly as before.
       const wantsAll = body.all === true || (!wantsMedia && !wantsTts);
       if (wantsAll) {
+        // Full reset. Clearing only the transcript owner left ownerPid /
+        // ownerInstance pointing at the previous plugin instance, so the next
+        // session's turns kept routing there ("works but no wake" after a
+        // stop/start in a fresh session). Null all three so the following
+        // /start binds cleanly to whatever session claims it (2026-12-10).
         this.transcript.setOwner(null);
+        this.ownerPid = null;
+        this.ownerInstance = null;
         this.transcript.setMode('off');
         await this.voice.leave();
         return send(res, 200, { ok: true, stopped: 'all', voice: this.voice.status() });
@@ -379,6 +408,11 @@ export class HttpApi {
       const mode = ['off', 'wake', 'live'].includes(body.mode) ? body.mode : 'live';
       if (body.sessionID) this.transcript.setOwner(String(body.sessionID));
       if (mode === 'off') {
+        // Same full clean as /stop: leaving the ownerPid / ownerInstance
+        // behind is what routed the next session's turns to a dead plugin
+        // instance after a stop/start (2026-12-10).
+        this.ownerPid = null;
+        this.ownerInstance = null;
         await this.voice.leave();
       } else if (!this.voice.status().connected) {
         await this.voice.start(body.channel || undefined);

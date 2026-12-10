@@ -1,5 +1,36 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { log } from './log.mjs';
+import { RUNTIME_DIR } from './config.mjs';
+
+// The owning OpenCode session must survive a daemon restart. Without this, a
+// crash or a manual restart resets owner to null and the next session that
+// happens to talk to the daemon silently steals the voice (observed
+// 2026-12-10: a restart reassigned it to the wrong session). Persist it so the
+// session W started voice in keeps it across restarts.
+const OWNER_FILE = path.join(RUNTIME_DIR, 'owner.json');
+
+function readOwnerFile() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(OWNER_FILE, 'utf8'));
+    const owner = raw && raw.owner ? String(raw.owner) : null;
+    return owner && /^ses_/.test(owner) ? owner : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeOwnerFile(owner) {
+  try {
+    fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(OWNER_FILE, `${JSON.stringify({ owner: owner || null, at: Date.now() }, null, 2)}\n`, {
+      mode: 0o600,
+    });
+  } catch (err) {
+    log(`owner persist failed: ${err.message}`);
+  }
+}
 
 function deaccent(text) {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -184,7 +215,7 @@ export class Transcript extends EventEmitter {
     super();
     this.cfg = cfg;
     this.mode = 'off'; // off | wake | live
-    this.owner = null; // OpenCode sessionID that explicitly started voice
+    this.owner = readOwnerFile(); // OpenCode sessionID that explicitly started voice
     // TTS voice chosen for this session through voice_set_voice. It is an
     // entry from VOICE_CATALOG, not a global config: /voice-start clears it so
     // the agent picks a voice again, and /voice-stop clears it with the mode.
@@ -270,6 +301,7 @@ export class Transcript extends EventEmitter {
       this.pendingWakeAt = 0;
       this.owner = null;
       this.voice = null;
+      writeOwnerFile(null);
       this.flush('mode-off');
       this.buffer = [];
       this.notes = [];
@@ -283,6 +315,7 @@ export class Transcript extends EventEmitter {
     const next = owner ? String(owner) : null;
     if (this.owner === next) return;
     this.owner = next;
+    writeOwnerFile(next);
     log(`transcript owner=${next || 'none'}`);
     this.emit('mode', { mode: this.mode, owner: this.owner });
   }

@@ -540,6 +540,21 @@ export class Voice {
     ffmpeg.on('error', (err) => error(`ffmpeg ${userId}: ${err.message}`));
     stream.on('error', (err) => error(`opus stream ${userId}: ${err.message}`));
     decoder.on('error', (err) => error(`opus decoder ${userId}: ${err.message}`));
+    // DAVE diagnostics: prove whether encrypted opus packets actually arrive at
+    // the receiver at all, and whether they decode. Zero "opus first" means the
+    // audio never reaches us (DAVE handshake / gateway), not a VAD problem.
+    let firstPacket = false;
+    stream.on('data', () => {
+      if (firstPacket) return;
+      firstPacket = true;
+      log(`opus first ${this.nameOf(userId)}`);
+    });
+    let firstDecoded = false;
+    decoder.on('data', () => {
+      if (firstDecoded) return;
+      firstDecoded = true;
+      log(`opus decoded first ${this.nameOf(userId)}`);
+    });
     stream.pipe(decoder).pipe(ffmpeg.stdin);
     ffmpeg.stdout.on('data', (chunk) => this.onPcm(userId, chunk));
 
@@ -575,6 +590,7 @@ export class Voice {
 
   onSpeakStart(userId) {
     if (userId === this.client?.user?.id) return;
+    log(`speak start ${this.nameOf(userId)}`);
     if (!this.pipelines.has(userId)) this.subscribe(userId);
     // Deliberately no cut here. Discord's speaking flag fires on the first
     // packet and is unreliable under DAVE; the floor is handed over by the
